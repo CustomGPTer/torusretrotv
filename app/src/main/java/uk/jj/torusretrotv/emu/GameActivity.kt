@@ -76,6 +76,8 @@ class GameActivity : ComponentActivity() {
     /** The phone page's address (for the code in the pause menu), when the phone link is on. */
     var linkUrl: String? = null; private set
     private var pad: PhonePads? = null
+    /** Set by the pause menu: goes back one page, or returns false when already on the main page. */
+    var menuBack: (() -> Boolean)? = null
     private val phoneMasks = IntArray(5)
 
     /** A phone's buttons while the pause menu is up: move and choose like a remote. */
@@ -102,7 +104,7 @@ class GameActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val g = runCatching { Json { ignoreUnknownKeys = true }.decodeFromString(Game.serializer(), intent.getStringExtra(EXTRA_GAME)!!) }.getOrNull()
+        val g = runCatching { GAME_JSON.decodeFromString(Game.serializer(), intent.getStringExtra(EXTRA_GAME)!!) }.getOrNull()
         val s = g?.gameSystem
         if (g == null || s == null) { finish(); return }
         game = g; sys = s
@@ -335,7 +337,10 @@ class GameActivity : ComponentActivity() {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (phase == Phase.FAILED) { if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) finish(); return super.dispatchKeyEvent(event) }
         if (menuOpen || phase != Phase.PLAYING) {
-            if (event.keyCode in setOf(KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BUTTON_MODE) && event.action == KeyEvent.ACTION_UP && menuOpen) { closeMenu(); return true }
+            if (event.keyCode in setOf(KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BUTTON_MODE) && menuOpen) {
+                if (event.action == KeyEvent.ACTION_UP && menuBack?.invoke() != true) closeMenu()
+                return true
+            }
             if (event.keyCode == KeyEvent.KEYCODE_BUTTON_A) {
                 // Pads: A confirms in the menu, like OK on the remote.
                 return super.dispatchKeyEvent(KeyEvent(event.downTime, event.eventTime, event.action, KeyEvent.KEYCODE_DPAD_CENTER, event.repeatCount))
@@ -376,6 +381,7 @@ class GameActivity : ComponentActivity() {
     }
 
     companion object {
+        private val GAME_JSON = Json { ignoreUnknownKeys = true }
         const val EXTRA_GAME = "game"
         const val EXTRA_SLOT = "slot"
         const val EXTRA_FRESH = "fresh"

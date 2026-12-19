@@ -206,7 +206,7 @@ object Scanner {
         // Plain files can use ZipFile (reads the central directory only); documents are streamed.
         if (n is Node.Plain) runCatching {
             ZipFile(n.file).use { z ->
-                val e = z.entries().asSequence().filter { !it.isDirectory }.firstOrNull { it.name.substringAfterLast('.', "").lowercase() in Systems.allExtensions - "zip" }
+                val e = z.entries().asSequence().filter { !it.isDirectory && it.name.substringAfterLast('.', "").lowercase() in Systems.allExtensions - "zip" }.minByOrNull { ZipPick.rank(it.name) }
                     ?: return null
                 return Triple(e.name.substringAfterLast('/'), "%08X".format(e.crc), e.size)
             }
@@ -320,7 +320,7 @@ object ZipIndex {
     private fun u16(b: ByteArray, i: Int) = (b[i].toInt() and 0xFF) or ((b[i + 1].toInt() and 0xFF) shl 8)
     private fun u32(b: ByteArray, i: Int) = u16(b, i).toLong() or (u16(b, i + 2).toLong() shl 16)
 
-    /** The first entry whose name passes [want]: its file name, CRC (hex) and size. */
+    /** The entry whose name passes [want] (a cue sheet ahead of its tracks): its file name, CRC (hex) and size. */
     fun first(b: Bytes, want: (String) -> Boolean): Triple<String, String, Long>? {
         val tailLen = minOf(b.length, 65_557L).toInt()
         val tail = b.read(b.length - tailLen, tailLen)
@@ -331,14 +331,26 @@ object ZipIndex {
         if (cdSize <= 0 || cdSize > 64L * 1024 * 1024 || cdOff == 0xFFFFFFFFL) return null
         val cd = b.read(cdOff, cdSize.toInt())
         var i = 0
+        var best: Triple<String, String, Long>? = null; var bestRank = Int.MAX_VALUE
         while (i + 46 <= cd.size && u32(cd, i) == 0x02014b50L) {
             val crc = u32(cd, i + 16); val usize = u32(cd, i + 24)
             val nl = u16(cd, i + 28); val xl = u16(cd, i + 30); val cl = u16(cd, i + 32)
             if (i + 46 + nl > cd.size) break
             val name = String(cd, i + 46, nl, Charsets.UTF_8)
-            if (!name.endsWith("/") && want(name)) return Triple(name.substringAfterLast('/'), "%08X".format(crc), usize)
+            if (!name.endsWith("/") && want(name)) {
+                val r = ZipPick.rank(name)
+                if (best == null || r < bestRank) { best = Triple(name.substringAfterLast('/'), "%08X".format(crc), usize); bestRank = r }
+            }
             i += 46 + nl + xl + cl
         }
-        return null
+        return best
     }
+}
+
+/** Which file in a zip is the game: a disc's cue sheet or playlist comes before its track files. */
+object ZipPick {
+    private val sheets = listOf("m3u", "cue", "ccd", "chd", "pbp")
+    fun rank(name: String): Int = sheets.indexOf(name.substringAfterLast('.', "").lowercase()).let { if (it < 0) sheets.size else it }
+    /** A cue sheet or playlist needs the other files in the zip with it. */
+    fun needsAll(name: String) = name.substringAfterLast('.', "").lowercase() in setOf("m3u", "cue", "ccd")
 }

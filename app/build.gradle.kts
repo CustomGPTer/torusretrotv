@@ -18,8 +18,8 @@ android {
         applicationId = "uk.jj.torusretrotv"
         minSdk = 28
         targetSdk = 36
-        versionCode = 4
-        versionName = "1.0.0"
+        versionCode = 5
+        versionName = "1.0.1"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         buildConfigField("String", "SITE_PAGE", "\"https://torusapps.com/torusretrotv/\"")
         externalNativeBuild { cmake { arguments += listOf("-DANDROID_STL=c++_static"); cppFlags += listOf("-std=c++17") } }

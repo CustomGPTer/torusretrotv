@@ -24,11 +24,21 @@ class Input(private val triggersFree: Boolean, private val computer: Boolean = f
     private val masks = IntArray(4)
     private val hats = IntArray(4)
     private val trig = IntArray(4)
+    private val trigHeld = IntArray(4)
     var onAction: ((Action) -> Unit)? = null
     var onPlayers: ((Int) -> Unit)? = null
 
+    private val padCache = HashMap<Int, Boolean>()
+
+    /** Game controllers get players; the TV remote and keyboards always steer player 1 without taking a slot. */
+    private fun isPad(deviceId: Int): Boolean = deviceId < 0 || padCache.getOrPut(deviceId) {
+        val src = InputDevice.getDevice(deviceId)?.sources ?: 0
+        src and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD || src and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK
+    }
+
     @Synchronized fun portFor(deviceId: Int): Int {
         ports[deviceId]?.let { return it }
+        if (!isPad(deviceId)) return 0
         val p = (0..3).firstOrNull { it !in ports.values } ?: 0
         ports[deviceId] = p; onPlayers?.invoke(ports.size)
         return p
@@ -42,7 +52,7 @@ class Input(private val triggersFree: Boolean, private val computer: Boolean = f
     /** A phone went away: let go of its buttons and free its player slot. */
     @Synchronized fun forget(deviceId: Int) {
         val p = ports.remove(deviceId) ?: return
-        masks[p] = 0; hats[p] = 0; trig[p] = 0; push(p); Native.setAxis(p, 0, 0); Native.setAxis(p, 1, 0)
+        masks[p] = 0; hats[p] = 0; trig[p] = 0; trigHeld[p] = 0; push(p); Native.setAxis(p, 0, 0); Native.setAxis(p, 1, 0)
     }
 
     /** Pads whose face buttons are labelled the Nintendo way round (set per pad in Settings > Controllers). */
@@ -146,20 +156,21 @@ class Input(private val triggersFree: Boolean, private val computer: Boolean = f
         val rt = maxOf(e.getAxisValue(MotionEvent.AXIS_RTRIGGER), e.getAxisValue(MotionEvent.AXIS_GAS))
         var t = 0
         if (lt > 0.5f) t = t or (1 shl Pad.L2); if (rt > 0.5f) t = t or (1 shl Pad.R2)
-        if (t != trig[p]) {
-            val changed = t xor trig[p]
+        // Edges are found against the triggers' real state, so letting go always ends rewind/fast-forward.
+        if (t != trigHeld[p]) {
+            val changed = t xor trigHeld[p]
+            trigHeld[p] = t
             if (triggersFree) {
                 if (changed and (1 shl Pad.L2) != 0) onAction?.invoke(if (t and (1 shl Pad.L2) != 0) Action.REWIND_ON else Action.REWIND_OFF)
                 if (changed and (1 shl Pad.R2) != 0) onAction?.invoke(if (t and (1 shl Pad.R2) != 0) Action.FF_ON else Action.FF_OFF)
-                t = 0
             }
-            trig[p] = t
         }
+        trig[p] = if (triggersFree) 0 else t
         push(p)
         return true
     }
 
     private fun push(p: Int) = Native.setButtons(p, masks[p] or hats[p] or trig[p])
 
-    @Synchronized fun releaseAll() { for (p in 0..3) { masks[p] = 0; hats[p] = 0; trig[p] = 0; Native.setButtons(p, 0) } }
+    @Synchronized fun releaseAll() { for (p in 0..3) { masks[p] = 0; hats[p] = 0; trig[p] = 0; trigHeld[p] = 0; Native.setButtons(p, 0) } }
 }

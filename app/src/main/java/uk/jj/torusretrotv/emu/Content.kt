@@ -11,6 +11,7 @@ import java.io.File
 import java.io.InputStream
 import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
+import uk.jj.torusretrotv.library.ZipPick
 
 /**
  * Turns a game's location into a file path an engine can open. Games read in place where possible:
@@ -72,18 +73,32 @@ class Content(private val c: Context) {
         out.parentFile?.mkdirs()
         val tmp = File(out.path + ".part")
         val real = if (zip.startsWith("smb://")) null else if (zip.startsWith("content://")) realPath(Uri.parse(zip)) else zip
+        // A zipped disc (cue sheet plus tracks) is unpacked whole so the engine can find the tracks.
+        val all = ZipPick.needsAll(entry)
+        fun others(name: String) = all && name.substringAfterLast('/') != entry && !name.endsWith("/")
         if (real != null) {
             ZipFile(real).use { z ->
                 val e = z.entries().asSequence().firstOrNull { it.name.substringAfterLast('/') == entry } ?: error("The game isn't in its zip any more.")
+                z.entries().asSequence().filter { others(it.name) }.forEach { t ->
+                    val f = File(out.parentFile, t.name.substringAfterLast('/'))
+                    if (!(f.exists() && f.length() == t.size)) z.getInputStream(t).use { i -> f.outputStream().use { i.copyTo(it, 1 shl 20) } }
+                }
                 z.getInputStream(e).use { i -> tmp.outputStream().use { i.copyTo(it) } }
             }
         } else {
+            var found = false
             ZipInputStream(stream(zip)).use { z ->
                 while (true) {
-                    val e = z.nextEntry ?: error("The game isn't in its zip any more.")
-                    if (e.name.substringAfterLast('/') == entry) { tmp.outputStream().use { copy(z, it, e.size.takeIf { s -> s > 0 } ?: g.size, entry) }; break }
+                    val e = z.nextEntry ?: break
+                    if (e.name.substringAfterLast('/') == entry) {
+                        tmp.outputStream().use { copy(z, it, e.size.takeIf { s -> s > 0 } ?: g.size, entry) }; found = true
+                        if (!all) break
+                    } else if (others(e.name)) {
+                        File(out.parentFile, e.name.substringAfterLast('/')).outputStream().use { copy(z, it, g.size, e.name.substringAfterLast('/')) }
+                    }
                 }
             }
+            if (!found) { tmp.delete(); error("The game isn't in its zip any more.") }
         }
         tmp.renameTo(out)
         trimCache(keep = g.id)

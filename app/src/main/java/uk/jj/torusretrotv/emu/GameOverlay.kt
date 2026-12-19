@@ -184,6 +184,11 @@ private fun Menu(a: GameActivity) {
     val first = remember(panel) { FocusRequester() }
     LaunchedEffect(panel, a.menuOpen) { delay(60); runCatching { first.requestFocus() } }
     LaunchedEffect(a.menuOpen) { if (!a.menuOpen) panel = Panel.MAIN }
+    // Back on a sub-page goes back to the main list; on the main list it closes the menu.
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        a.menuBack = { if (panel != Panel.MAIN) { panel = Panel.MAIN; true } else false }
+        onDispose { a.menuBack = null }
+    }
     val slots = panel == Panel.SAVE || panel == Panel.LOAD
     val listWidth by animateDpAsState(if (slots) 320.dp else 420.dp, tween(220), label = "menuWidth")
     Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(Color(0xF7070912), Color(0xEB070912), Color(0xCC070912))))) {

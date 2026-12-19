@@ -545,7 +545,7 @@ const end = e => {
 };
 pad.addEventListener("touchend", end); pad.addEventListener("touchcancel", end);
 addEventListener("resize", () => { if (padOpen && info.playing) build(info.playing.system); });
-document.addEventListener("visibilitychange", () => { if (document.hidden && padOpen) { touches.clear(); mask = 0; send(); } });
+document.addEventListener("visibilitychange", () => { if (document.hidden && padOpen) { touches.clear(); mask = 0; send(); pws && pws.send("f0"); document.querySelectorAll("#pad .down").forEach(e => e.classList.remove("down")); } });
 </script>
 </body>
 </html>

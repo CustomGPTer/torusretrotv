@@ -33,6 +33,7 @@ class PhonePads(private val input: Input, private val onButtons: (player: Int, m
         val player = input.portFor(device) + 1
         phones += ws
         ws.send("p$player")
+        var ff = false; var rw = false
         try {
             while (true) {
                 val m = ws.receive() ?: break
@@ -40,13 +41,17 @@ class PhonePads(private val input: Input, private val onButtons: (player: Int, m
                     m.startsWith("b") -> { val mask = m.substring(1).toIntOrNull() ?: continue; input.virtual(device, mask); onButtons(player, mask) }
                     m.startsWith("a") -> { val p = m.substring(1).split(','); input.virtualStick(device, p.getOrNull(0)?.toIntOrNull() ?: 0, p.getOrNull(1)?.toIntOrNull() ?: 0) }
                     m == "m" -> onMenu()
-                    m == "f1" -> onAction(Input.Action.FF_ON); m == "f0" -> onAction(Input.Action.FF_OFF)
-                    m == "r1" -> onAction(Input.Action.REWIND_ON); m == "r0" -> onAction(Input.Action.REWIND_OFF)
+                    m == "f1" -> { ff = true; onAction(Input.Action.FF_ON) }; m == "f0" -> { ff = false; onAction(Input.Action.FF_OFF) }
+                    m == "r1" -> { rw = true; onAction(Input.Action.REWIND_ON) }; m == "r0" -> { rw = false; onAction(Input.Action.REWIND_OFF) }
                 }
             }
         } finally {
             phones -= ws
             input.forget(device)
+            // A phone that drops out mid-press mustn't leave the game rewinding or racing.
+            if (rw) onAction(Input.Action.REWIND_OFF)
+            if (ff) onAction(Input.Action.FF_OFF)
+            onButtons(player, 0)
         }
     }
 }

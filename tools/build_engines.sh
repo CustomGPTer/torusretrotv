@@ -30,7 +30,17 @@ get libretro-uae            https://github.com/libretro/libretro-uae            
 get mupen64plus-libretro-nx https://github.com/libretro/mupen64plus-libretro-nx     8623e490a8773fcb6c10f424cebbdb0ac44e88ea
 get ppsspp                  https://github.com/hrydgard/ppsspp                      fa50bb1976065c4f8b1b47af227d367fe9771555
 
-put() { cp "$1" "$OUT/$2/libcore_$3.so" && "$STRIP" "$OUT/$2/libcore_$3.so" && echo "   ok"; }
+# Source file names that engines keep for their error messages carry the build folder: swap it for a
+# neutral one of the same length, so the libraries don't name the machine they were built on.
+scrub() { python3 - "$1" "$SRC" <<'PY'
+import sys
+f, src = sys.argv[1], sys.argv[2].rstrip('/') + '/'
+neutral = ('/src/' + 'x' * len(src))[:len(src) - 1] + '/'
+d = open(f, 'rb').read(); open(f, 'wb').write(d.replace(src.encode(), neutral.encode()))
+PY
+}
+
+put() { cp "$1" "$OUT/$2/libcore_$3.so" && "$STRIP" "$OUT/$2/libcore_$3.so" && scrub "$OUT/$2/libcore_$3.so" && echo "   ok"; }
 
 ndk() { # name dir(parent of jni) extra-args...
   local name=$1 dir=$2; shift 2
