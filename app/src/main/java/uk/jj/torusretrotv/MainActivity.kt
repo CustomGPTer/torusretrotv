@@ -123,6 +123,10 @@ class MainActivity : ComponentActivity() {
 
     /** Starts a game in the game process; the result says how long it was played. */
     fun launchGame(g: uk.jj.torusretrotv.library.Game, slot: Int, fresh: Boolean) {
+        // A double press (or the TV and a phone at once) mustn't start the game twice.
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - lastLaunch < 2000) return
+        lastLaunch = now
         Store.flushAll(); uk.jj.torusretrotv.library.Library.store.flush()
         Link.setPlaying(g)
         @Suppress("DEPRECATION") startActivityForResult(uk.jj.torusretrotv.emu.GameActivity.intent(this, g, slot, fresh), REQ_GAME)
@@ -137,5 +141,6 @@ class MainActivity : ComponentActivity() {
         @Volatile var pendingDrive: String? = null
         const val REQ_GAME = 4301
         private var netWatch = false
+        private var lastLaunch = 0L
     }
 }

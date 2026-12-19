@@ -87,6 +87,19 @@ object Smb {
         return share
     }
 
+    /** Drops cached connections to [a]'s computer (a NAS that slept or restarted leaves dead ones behind). */
+    @Synchronized fun forget(a: Address) {
+        val h = a.host.lowercase() + "|"
+        shares.keys.filter { it.startsWith(h) }.forEach { k -> runCatching { shares.remove(k)?.close() } }
+        sessions.keys.filter { it.startsWith(h) }.forEach { k -> runCatching { sessions.remove(k)?.connection?.close() } }
+    }
+
+    /** Runs [block] against [a]'s share, reconnecting once if the old connection has gone dead. */
+    fun <T> retry(a: Address, block: (DiskShare) -> T): T = try { block(share(a)) } catch (e: Exception) {
+        if (e is com.hierynomus.mssmb2.SMBApiException && ("LOGON_FAILURE" in (e.message ?: "") || "ACCESS_DENIED" in (e.message ?: "") || "OBJECT_NAME_NOT_FOUND" in (e.message ?: ""))) throw e
+        forget(a); block(share(a))
+    }
+
     /** Tries a location; returns null when it works, or a message saying what went wrong. */
     fun check(location: String, user: String, pass: String): String? {
         val a = parse(location) ?: return "Type it like \\\\192.168.1.20\\Games"
@@ -111,13 +124,13 @@ object Smb {
 
     fun reachable(location: String): Boolean = runCatching {
         val a = parse(location) ?: return false
-        val s = share(a); if (a.path.isEmpty()) true else s.folderExists(a.win)
+        retry(a) { s -> if (a.path.isEmpty()) true else s.folderExists(a.win) }
     }.getOrDefault(false)
 
     fun openRead(a: Address): com.hierynomus.smbj.share.File =
-        share(a).openFile(a.win, EnumSet.of(AccessMask.GENERIC_READ), null, SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OPEN, null)
+        retry(a) { it.openFile(a.win, EnumSet.of(AccessMask.GENERIC_READ), null, SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OPEN, null) }
 
-    fun size(a: Address): Long = runCatching { share(a).getFileInformation(a.win).standardInformation.endOfFile }.getOrDefault(-1)
+    fun size(a: Address): Long = runCatching { retry(a) { it.getFileInformation(a.win).standardInformation.endOfFile } }.getOrDefault(-1)
 
     /** A stream of the whole file; closing it closes the file on the server. */
     fun stream(a: Address): InputStream {
@@ -129,7 +142,7 @@ object Smb {
 /** A file or folder in a network share. */
 class SmbNode(val addr: Smb.Address, override val name: String, override val size: Long, override val isDir: Boolean) : Node() {
     override val location: String get() = addr.toString()
-    override fun children(): List<Node> = Smb.share(addr).list(addr.win).filter { it.fileName != "." && it.fileName != ".." }.map { f ->
+    override fun children(): List<Node> = Smb.retry(addr) { it.list(addr.win) }.filter { it.fileName != "." && it.fileName != ".." }.map { f ->
         val dir = f.fileAttributes and FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value != 0L
         SmbNode(addr.child(f.fileName), f.fileName, f.endOfFile, dir)
     }

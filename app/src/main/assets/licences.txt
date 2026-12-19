@@ -30,6 +30,8 @@ LIBRARIES
 - SMBJ (network folders) - Apache License 2.0 (Jeroen van Erp). asn-one - Apache License 2.0.
 - MBassador - MIT License. SLF4J API - MIT License.
 - Bouncy Castle lightweight cryptography - Bouncy Castle Licence (MIT-style), Legion of the Bouncy Castle Inc.
+- Apache Commons Compress (.7z archives) - Apache License 2.0, The Apache Software Foundation.
+- XZ for Java (LZMA) - BSD Zero Clause Licence (0BSD), Lasse Collin and contributors.
 
 SOUNDS AND ARTWORK
 The opening sound, menu sounds, menu music, icons and system artwork are original to Torus Retro TV.

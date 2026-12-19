@@ -13,3 +13,9 @@
 -dontwarn javax.el.**
 -dontwarn org.ietf.jgss.**
 -dontwarn javax.security.auth.**
+
+# .7z archives
+-keep class org.apache.commons.compress.archivers.sevenz.** { *; }
+-keep class org.tukaani.xz.** { *; }
+-dontwarn org.apache.commons.compress.**
+-dontwarn org.tukaani.xz.**

@@ -18,8 +18,8 @@ android {
         applicationId = "uk.jj.torusretrotv"
         minSdk = 28
         targetSdk = 36
-        versionCode = 5
-        versionName = "1.0.1"
+        versionCode = 6
+        versionName = "1.0.2"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         buildConfigField("String", "SITE_PAGE", "\"https://torusapps.com/torusretrotv/\"")
         externalNativeBuild { cmake { arguments += listOf("-DANDROID_STL=c++_static"); cppFlags += listOf("-std=c++17") } }
@@ -84,6 +84,9 @@ dependencies {
     implementation("io.coil-kt.coil3:coil-compose:3.4.0")
     implementation("com.google.zxing:core:3.5.3")
     implementation("com.hierynomus:smbj:0.15.0")
+    // .7z game archives (LZMA/LZMA2 through XZ for Java).
+    implementation("org.apache.commons:commons-compress:1.28.0")
+    implementation("org.tukaani:xz:1.10")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.16")

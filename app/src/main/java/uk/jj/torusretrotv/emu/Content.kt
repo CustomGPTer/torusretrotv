@@ -38,7 +38,12 @@ class Content(private val c: Context) {
     }
 
     private fun one(location: String, g: Game): String {
-        if ('#' in location && location.substringAfterLast('#').contains('.')) return unzip(location.substringBeforeLast('#'), location.substringAfterLast('#'), g)
+        if ('#' in location && location.substringAfterLast('#').contains('.')) {
+            val archive = location.substringBeforeLast('#')
+            return if (archive.lowercase().endsWith(".7z")) un7z(archive, location.substringAfterLast('#'), g)
+            else unzip(archive, location.substringAfterLast('#'), g)
+        }
+        if (location.lowercase().endsWith(".7z")) return un7z(location, null, g)
         if (location.startsWith("smb://")) return fromNetwork(location, g)
         if (!location.startsWith("content://")) {
             if (!File(location).isFile) error("This game's file isn't there any more. If it's on a USB drive, plug it back in and try again.")
@@ -63,8 +68,8 @@ class Content(private val c: Context) {
     }.getOrNull()
 
     private fun stream(location: String): InputStream =
-        if (location.startsWith("smb://")) Smb.stream(Smb.parse(location) ?: error("Couldn't open the zip"))
-        else if (location.startsWith("content://")) c.contentResolver.openInputStream(Uri.parse(location)) ?: error("Couldn't open the zip")
+        if (location.startsWith("smb://")) Smb.stream(Smb.parse(location) ?: error("Couldn't open the archive"))
+        else if (location.startsWith("content://")) c.contentResolver.openInputStream(Uri.parse(location)) ?: error("Couldn't open the archive")
         else File(location).inputStream()
 
     private fun unzip(zip: String, entry: String, g: Game): String {
@@ -103,6 +108,29 @@ class Content(private val c: Context) {
         tmp.renameTo(out)
         trimCache(keep = g.id)
         return out.absolutePath
+    }
+
+    /** A .7z is read from the drive when it can be; from a network folder or the folder picker it's copied first. */
+    private fun un7z(archive: String, entry: String?, g: Game): String {
+        val dir = File(cache, g.id).apply { mkdirs() }
+        if (entry != null) File(dir, entry).takeIf { it.isFile && it.length() > 0 }?.let { return it.absolutePath }
+        val local = when {
+            archive.startsWith("smb://") -> null
+            archive.startsWith("content://") -> realPath(Uri.parse(archive))
+            else -> archive.takeIf { File(it).isFile } ?: error("This game's file isn't there any more. If it's on a USB drive, plug it back in and try again.")
+        }
+        val src = local?.let { File(it) } ?: run {
+            val copy = File(dir, "game.7z.part")
+            try { stream(archive).use { i -> copy.outputStream().use { copy(i, it, g.size, archive.substringAfterLast('/').substringAfterLast("%2F")) } } }
+            catch (e: Exception) { copy.delete(); throw e }
+            copy
+        }
+        try {
+            val out = uk.jj.torusretrotv.library.SevenZ.extract(src, entry, dir) { p, n -> progress?.invoke(p, n) }
+            progress?.invoke(1f, "")
+            trimCache(keep = g.id)
+            return out.absolutePath
+        } finally { if (local == null) src.delete() }
     }
 
     private fun copyCue(cue: Uri, g: Game): String {

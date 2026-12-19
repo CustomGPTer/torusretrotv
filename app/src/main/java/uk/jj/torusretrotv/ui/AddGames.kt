@@ -86,7 +86,7 @@ fun AddGamesScreen(entry: FocusRequester) {
     Column(Modifier.fillMaxSize().background(pal.bg).verticalScroll(rememberScrollState()).padding(start = RailWidth + 52.dp, top = 48.dp, end = 64.dp, bottom = 80.dp)) {
         Text("Add games", style = MaterialTheme.typography.displayMedium, color = pal.text)
         Spacer(Modifier.height(6.dp))
-        Text("Games stay where they are, in any folders you like. Zipped games are fine. Firmware files for PlayStation and Amiga are picked up automatically too.",
+        Text("Games stay where they are, in any folders you like. Zipped games (.zip and .7z) are fine. Firmware files for PlayStation and Amiga are picked up automatically too.",
             style = MaterialTheme.typography.bodyLarge, color = pal.muted, modifier = Modifier.width(900.dp))
         Spacer(Modifier.height(26.dp))
         AnimatedVisibility(scan.running) { ScanCard(scan.source, scan.folder, scan.checked) }

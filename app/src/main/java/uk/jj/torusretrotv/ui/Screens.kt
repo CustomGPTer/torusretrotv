@@ -131,7 +131,7 @@ fun SystemScreen(id: String, entry: FocusRequester) {
                 Spacer(Modifier.height(20.dp))
                 PillButton("Add games", null, { Nav.switch(Tab.ADD) }, primary = true, requester = entry)
                 Spacer(Modifier.height(16.dp))
-                Text("File types: " + sys.extensions.sorted().joinToString("  ") { ".$it" } + "  (and zipped)", style = MaterialTheme.typography.bodyMedium, color = pal.faint)
+                Text("File types: " + sys.extensions.sorted().joinToString("  ") { ".$it" } + "  (and in .zip or .7z)", style = MaterialTheme.typography.bodyMedium, color = pal.faint)
             }
         } else GameGrid(games, entry, header = { Spacer(Modifier.height(40.dp)); SystemHeader(sys.id) }, showSystem = false)
     }

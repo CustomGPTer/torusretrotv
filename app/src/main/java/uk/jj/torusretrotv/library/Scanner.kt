@@ -158,6 +158,15 @@ object Scanner {
         var crc = ""
         var inner = n.name
         var size = n.size
+        if (ext == "7z" && n is Node.Plain) {
+            // A 7z lists its files (and their CRCs) in its header, so only that is read.
+            val entry = SevenZ.first(n.file) { it.substringAfterLast('.', "").lowercase() in Systems.allExtensions - "zip" - "7z" }
+            if (entry != null) {
+                inner = entry.first; crc = entry.second; size = entry.third
+                ext = inner.substringAfterLast('.', "").lowercase()
+                location = n.location + "#" + inner
+            }
+        }
         if (ext == "zip") {
             // Zips are opened only to look at the list inside; the CRC is already stored there.
             val entry = zipEntry(n) ?: return null
@@ -168,7 +177,7 @@ object Scanner {
         val forced = overrides[location]?.let { Systems.of(it) }
         val system: GameSystem? = forced ?: pickSystem(n, ext, inner)
         var serial = ""
-        if (system != null && crc.isEmpty() && n.ext != "zip") {
+        if (system != null && crc.isEmpty() && n.ext != "zip" && n.ext != "7z") {
             when (system.media) {
                 Media.DISC, Media.HANDHELD -> if (system.id == "ps1" || system.id == "psp") serial = discSerial(n, system.id, sibling) ?: ""
                 else -> {}
@@ -353,4 +362,54 @@ object ZipPick {
     fun rank(name: String): Int = sheets.indexOf(name.substringAfterLast('.', "").lowercase()).let { if (it < 0) sheets.size else it }
     /** A cue sheet or playlist needs the other files in the zip with it. */
     fun needsAll(name: String) = name.substringAfterLast('.', "").lowercase() in setOf("m3u", "cue", "ccd")
+}
+
+/** .7z game archives: the file list (with CRCs) and unpacking one file. */
+object SevenZ {
+    fun first(f: File, want: (String) -> Boolean): Triple<String, String, Long>? = runCatching {
+        org.apache.commons.compress.archivers.sevenz.SevenZFile.builder().setFile(f).get().use { z ->
+            val best = z.entries.filter { !it.isDirectory && want(it.name) }.minByOrNull { ZipPick.rank(it.name) } ?: return@use null
+            // Some archives don't store the checksum: work it out for cartridge-sized games.
+            val crc = if (best.hasCrc) "%08X".format(best.crcValue) else if (best.size in 1..(64L shl 20)) {
+                val c = java.util.zip.CRC32(); val buf = ByteArray(1 shl 16)
+                z.getInputStream(best).use { i -> while (true) { val r = i.read(buf); if (r < 0) break; c.update(buf, 0, r) } }
+                "%08X".format(c.value)
+            } else ""
+            Triple(best.name.substringAfterLast('/'), crc, best.size)
+        }
+    }.getOrNull()
+
+    /** Unpacks [entry] (or, when it's a cue sheet or playlist, every file) from [f] into [dir]. Returns the entry's file. */
+    fun extract(f: File, entry: String?, dir: File, progress: (Float, String) -> Unit): File {
+        org.apache.commons.compress.archivers.sevenz.SevenZFile.builder().setFile(f).get().use { z ->
+            val files = z.entries.filter { !it.isDirectory }
+            val target = (if (entry != null) files.firstOrNull { it.name.substringAfterLast('/') == entry }
+                else files.filter { it.name.substringAfterLast('.', "").lowercase() in Systems.allExtensions - "zip" - "7z" }.minByOrNull { ZipPick.rank(it.name) })
+                ?: error("The game isn't in its 7z archive any more.")
+            val name = target.name.substringAfterLast('/')
+            val all = ZipPick.needsAll(name)
+            val total = if (all) files.sumOf { it.size } else target.size
+            var done = 0L; var last = 0L
+            // Entries have to be read in order; ones not wanted are skipped.
+            var e = z.nextEntry
+            while (e != null) {
+                val n = e.name.substringAfterLast('/')
+                if (!e.isDirectory && (e === target || e.name == target.name || all)) {
+                    val out = File(dir, n); val tmp = File(dir, "$n.part")
+                    tmp.outputStream().use { o ->
+                        val buf = ByteArray(1 shl 20)
+                        while (true) {
+                            val r = z.read(buf); if (r < 0) break
+                            o.write(buf, 0, r); done += r
+                            if (total > 0 && done - last > (2 shl 20)) { last = done; progress((done.toFloat() / total).coerceIn(0f, 1f), name) }
+                        }
+                    }
+                    out.delete(); tmp.renameTo(out)
+                    if (!all) break
+                }
+                e = z.nextEntry
+            }
+            return File(dir, name).takeIf { it.isFile } ?: error("The game couldn't be unpacked from its 7z archive.")
+        }
+    }
 }

@@ -27,7 +27,7 @@ The game names and box art in these screens are original made-up examples.
 
 ### Your library
 
-- **Reads games where they are:** USB drives, network folders (SMB 2 and 3 on a NAS or computer) and games sent from a phone. Zips are fine.
+- **Reads games where they are:** USB drives, network folders (SMB 2 and 3 on a NAS or computer) and games sent from a phone. .zip and .7z archives are fine.
 - **Knows every game:** a built-in catalogue of over 52,000 games fills in names, years, publishers and genres with no internet needed.
 - **Box art** comes in once per game from the free libretro thumbnail library (only the game's name is sent), and can be switched off.
 - **Profiles and Kids:** up to four profiles with their own favourites, history and saves, plus Kids profiles.
@@ -83,7 +83,7 @@ Engines and data, each under its own licence:
 - [PUAE](https://github.com/libretro/libretro-uae) (Amiga) – GPL v2
 - [libretro-database](https://github.com/libretro/libretro-database) (game catalogue) – CC BY-SA 4.0
 - [Outfit](https://github.com/Outfitio/Outfit-Fonts) typeface – SIL Open Font License 1.1
-- [SMBJ](https://github.com/hierynomus/smbj) – Apache 2.0; Bouncy Castle – MIT-style; ZXing, Coil, AndroidX, Kotlin – Apache 2.0
+- [SMBJ](https://github.com/hierynomus/smbj) – Apache 2.0; Bouncy Castle – MIT-style; Apache Commons Compress – Apache 2.0; XZ for Java – 0BSD; ZXing, Coil, AndroidX, Kotlin – Apache 2.0
 
 Because Snes9x and Genesis Plus GX may not be used commercially, Torus Retro TV is free, with nothing to buy. Names of games and systems are trademarks of their owners and are used only to describe them; Torus Retro TV is not connected with any of them.
 

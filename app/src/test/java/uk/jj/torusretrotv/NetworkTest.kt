@@ -68,4 +68,17 @@ class NetworkTest {
         assertTrue(mdFile.name == "Image Demo (World).md" && mdFile.length() == 131072L)
         assertTrue(progressSeen)
     }
+
+    /** Set SMB_RESTART to a shell command that restarts the test server to check the TV reconnects by itself. */
+    @Test fun reconnectsAfterTheServerRestarts() {
+        assumeTrue(up())
+        val cmd = System.getenv("SMB_RESTART"); assumeTrue(cmd != null)
+        val loc = "smb://$host/games"
+        Smb.credentials = { null }
+        assertTrue(Smb.reachable(loc))
+        ProcessBuilder("sh", "-c", cmd).inheritIO().start().waitFor()
+        var tries = 0; while (!up() && tries++ < 40) Thread.sleep(250)
+        assertTrue(Smb.reachable(loc))
+        assertTrue(Smb.size(Smb.parse("$loc/HelloWorld.nes")!!) > 0)
+    }
 }

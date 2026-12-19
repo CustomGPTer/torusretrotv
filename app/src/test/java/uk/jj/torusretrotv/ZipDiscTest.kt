@@ -40,4 +40,20 @@ class ZipDiscTest {
         val track = File(path.parentFile, "Night Castle Raw.bin")
         assertTrue(track.isFile && track.length() == bin.size.toLong())
     }
+
+    @Test fun sevenZipGamesAreListedAndUnpacked() {
+        val dir = File(System.getProperty("java.io.tmpdir"), "trtv-7z-${System.nanoTime()}").apply { mkdirs() }
+        val rom = javaClass.classLoader!!.getResourceAsStream("discs/Sonic The Hedgehog 2 (World).bin")!!.readBytes()
+        org.apache.commons.compress.archivers.sevenz.SevenZOutputFile(File(dir, "Blue Hedgehog.7z")).use { z ->
+            val e = z.createArchiveEntry(File("x"), "Blue Hedgehog (World).md"); e.size = rom.size.toLong()
+            z.putArchiveEntry(e); z.write(rom); z.closeArchiveEntry()
+        }
+        val c = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val g = runBlocking { Scanner.scan(c, Source("s", SourceKind.USB, dir.absolutePath, "7z"), emptyMap()) {}!! }.single()
+        assertEquals("md", g.system)
+        assertEquals(8, g.crc.length)
+        val out = File(Content(c).path(g))
+        assertEquals("Blue Hedgehog (World).md", out.name)
+        assertTrue(out.readBytes().contentEquals(rom))
+    }
 }
