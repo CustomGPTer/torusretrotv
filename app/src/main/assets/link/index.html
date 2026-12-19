@@ -1,0 +1,551 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#05060D">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Torus Retro TV</title>
+<style>
+@font-face { font-family: Outfit; src: url(/outfit.ttf) format("truetype"); font-weight: 100 900; font-display: swap; }
+:root {
+  --bg: #05060D; --bg2: #0C1022; --card: #10152A; --card2: #171E38; --line: #212A4A;
+  --text: #F1F3FB; --muted: #A3ABC6; --faint: #636B88; --accent: #6E8BFF; --accent2: #FF5FD2; --ok: #34D399; --warn: #FFB547; --bad: #FF5D73;
+  --safe-b: env(safe-area-inset-bottom, 0px); --safe-t: env(safe-area-inset-top, 0px);
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: Outfit, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+body { overscroll-behavior: none; }
+button, input { font: inherit; color: inherit; }
+button { border: 0; background: none; cursor: pointer; }
+.app { min-height: 100%; padding: calc(var(--safe-t) + 14px) 18px calc(86px + var(--safe-b)); max-width: 760px; margin: 0 auto; }
+header { display: flex; align-items: center; gap: 12px; padding: 4px 2px 16px; }
+.logo { width: 40px; height: 40px; flex: none; }
+.brand { font-weight: 800; letter-spacing: .12em; font-size: 15px; line-height: 1.1; }
+.brand small { display: block; letter-spacing: .02em; font-weight: 500; color: var(--muted); font-size: 13px; margin-top: 3px; }
+.dot { margin-left: auto; width: 10px; height: 10px; border-radius: 50%; background: var(--faint); box-shadow: 0 0 0 4px rgba(255,255,255,.04); }
+.dot.on { background: var(--ok); box-shadow: 0 0 12px var(--ok); }
+h1 { font-size: 30px; margin: 6px 2px 4px; font-weight: 800; letter-spacing: -.01em; }
+h2 { font-size: 13px; letter-spacing: .14em; text-transform: uppercase; color: var(--accent); margin: 26px 2px 10px; font-weight: 700; }
+p.lead { color: var(--muted); margin: 0 2px 18px; line-height: 1.45; }
+.card { background: var(--card); border-radius: 20px; padding: 18px; }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 10px; height: 52px; padding: 0 24px; border-radius: 26px; font-weight: 700; font-size: 17px;
+  background: rgba(255,255,255,.1); transition: transform .08s, background .15s; user-select: none; }
+.btn:active { transform: scale(.96); }
+.btn.primary { background: linear-gradient(135deg, var(--accent), var(--accent2)); color: #fff; box-shadow: 0 10px 30px -10px rgba(110,139,255,.7); }
+.btn.wide { width: 100%; }
+.btn[disabled] { opacity: .45; }
+input.field { width: 100%; height: 54px; border-radius: 16px; background: var(--card2); border: 1px solid transparent; padding: 0 18px; font-size: 17px; outline: none; }
+input.field:focus { border-color: var(--accent); }
+label.l { display: block; color: var(--muted); font-size: 14px; margin: 14px 4px 6px; }
+.msg { margin-top: 12px; font-size: 15px; line-height: 1.4; }
+.msg.bad { color: var(--bad); } .msg.good { color: var(--ok); }
+.hidden { display: none !important; }
+
+/* Tabs: docked to the bottom edge. */
+nav.tabs { position: fixed; left: 0; right: 0; bottom: 0; display: flex; background: rgba(12,16,34,.97); border-top: 1px solid var(--line);
+  padding-bottom: var(--safe-b); z-index: 20; backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
+nav.tabs button { flex: 1; height: 66px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; color: var(--faint); font-size: 12px; font-weight: 600; }
+nav.tabs button svg { width: 26px; height: 26px; }
+nav.tabs button .pill { width: 58px; height: 32px; border-radius: 16px; display: flex; align-items: center; justify-content: center; transition: background .2s; }
+nav.tabs button.on { color: var(--text); }
+nav.tabs button.on .pill { background: rgba(110,139,255,.22); color: var(--accent); }
+
+/* Now playing */
+.now { position: relative; overflow: hidden; border-radius: 24px; padding: 22px; background: linear-gradient(135deg, #1b2350, #2a1640); }
+.now::after { content: ""; position: absolute; inset: auto -40px -60px auto; width: 220px; height: 220px; border-radius: 50%; background: radial-gradient(var(--accent2), transparent 70%); opacity: .35; }
+.now .sys { display: inline-block; font-size: 12px; font-weight: 800; letter-spacing: .08em; background: rgba(255,255,255,.16); padding: 4px 10px; border-radius: 8px; }
+.now .t { font-size: 26px; font-weight: 800; margin: 10px 0 16px; position: relative; z-index: 1; }
+
+/* Remote */
+.remote { display: grid; place-items: center; margin: 10px 0 4px; }
+.ring { position: relative; width: min(78vw, 300px); aspect-ratio: 1; border-radius: 50%; background: radial-gradient(circle at 50% 40%, #1e2648, #10152A 70%); box-shadow: inset 0 2px 0 rgba(255,255,255,.06), 0 20px 50px -20px #000; touch-action: none; user-select: none; }
+.ring .arrow { position: absolute; width: 34%; height: 34%; display: grid; place-items: center; color: var(--muted); }
+.ring .arrow svg { width: 34px; height: 34px; }
+.ring .up { top: 0; left: 33%; } .ring .down { bottom: 0; left: 33%; } .ring .left { left: 0; top: 33%; } .ring .right { right: 0; top: 33%; }
+.ring .ok { position: absolute; inset: 31%; border-radius: 50%; background: linear-gradient(145deg, #2c3768, #1b2244); display: grid; place-items: center; font-weight: 800; font-size: 18px; letter-spacing: .08em; box-shadow: 0 6px 18px -6px #000; }
+.ring .pressed { color: var(--text); }
+.ring .ok.pressed { background: linear-gradient(145deg, var(--accent), var(--accent2)); }
+.row3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 18px; }
+.round { height: 60px; border-radius: 30px; background: var(--card); display: flex; align-items: center; justify-content: center; gap: 8px; font-weight: 700; color: var(--muted); }
+.round:active { background: var(--card2); color: var(--text); }
+.round svg { width: 22px; height: 22px; }
+.typer { display: flex; gap: 10px; margin-top: 18px; }
+.typer input { flex: 1; }
+.typer .btn { flex: none; height: 54px; }
+
+/* Games */
+.search { position: sticky; top: 0; z-index: 5; padding: 6px 0 12px; background: var(--bg); }
+.chips { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 6px; scrollbar-width: none; }
+.chips::-webkit-scrollbar { display: none; }
+.chip { flex: none; height: 36px; padding: 0 14px; border-radius: 18px; background: var(--card); color: var(--muted); font-weight: 600; font-size: 14px; }
+.chip.on { background: var(--text); color: #0A0C14; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 12px; }
+.tile { position: relative; aspect-ratio: 3/4; border-radius: 14px; overflow: hidden; background: var(--card); display: flex; flex-direction: column; justify-content: flex-end; text-align: left; }
+.tile img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.tile .shade { position: absolute; inset: 0; background: linear-gradient(transparent 45%, rgba(0,0,0,.85)); }
+.tile .tt { position: relative; padding: 8px; font-size: 12.5px; font-weight: 700; line-height: 1.2; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.tile .ss { position: absolute; top: 7px; left: 7px; font-size: 10px; font-weight: 800; letter-spacing: .06em; background: rgba(0,0,0,.55); padding: 2px 6px; border-radius: 5px; }
+.tile .fav { position: absolute; top: 6px; right: 7px; color: var(--accent2); font-size: 16px; }
+.tile.off { opacity: .45; }
+.empty { color: var(--muted); text-align: center; padding: 40px 10px; line-height: 1.5; }
+
+/* Sheet */
+.scrim { position: fixed; inset: 0; background: rgba(0,0,0,.6); z-index: 40; opacity: 0; pointer-events: none; transition: opacity .2s; }
+.scrim.on { opacity: 1; pointer-events: auto; }
+.sheet { position: fixed; left: 0; right: 0; bottom: 0; z-index: 41; background: var(--bg2); border-radius: 26px 26px 0 0; padding: 12px 20px calc(24px + var(--safe-b));
+  transform: translateY(105%); transition: transform .25s cubic-bezier(.2,.8,.2,1); max-width: 760px; margin: 0 auto; }
+.sheet.on { transform: none; }
+.sheet .grab { width: 44px; height: 5px; border-radius: 3px; background: var(--line); margin: 0 auto 16px; }
+.sheet .head { display: flex; gap: 16px; align-items: flex-end; }
+.sheet .head img, .sheet .head .ph { width: 96px; aspect-ratio: 3/4; border-radius: 12px; object-fit: cover; background: var(--card); flex: none; }
+.sheet .head h3 { margin: 0 0 6px; font-size: 22px; line-height: 1.2; }
+.sheet .head .meta { color: var(--muted); font-size: 14px; }
+.sheet .acts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 20px; }
+
+/* Send */
+.drop { border: 2px dashed var(--line); border-radius: 22px; padding: 30px 18px; text-align: center; background: linear-gradient(180deg, rgba(110,139,255,.06), transparent); }
+.drop.over { border-color: var(--accent); background: rgba(110,139,255,.12); }
+.drop svg { width: 46px; height: 46px; color: var(--accent); }
+.drop .big { font-size: 20px; font-weight: 800; margin: 10px 0 4px; }
+.drop .small { color: var(--muted); font-size: 14px; margin-bottom: 18px; line-height: 1.4; }
+.upl { background: var(--card); border-radius: 16px; padding: 14px 16px; margin-top: 10px; }
+.upl .n { display: flex; justify-content: space-between; gap: 10px; font-weight: 600; font-size: 15px; }
+.upl .n span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.upl .n span:last-child { color: var(--muted); flex: none; }
+.bar { height: 6px; border-radius: 3px; background: rgba(255,255,255,.08); margin-top: 10px; overflow: hidden; }
+.bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--accent), var(--accent2)); border-radius: 3px; transition: width .2s; }
+.upl.done .bar i { background: var(--ok); } .upl.fail .n span:last-child { color: var(--bad); }
+.list .item { display: flex; align-items: center; gap: 12px; padding: 12px 4px; border-bottom: 1px solid rgba(255,255,255,.05); }
+.list .item .x { flex: 1; min-width: 0; }
+.list .item .x b { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list .item .x span { color: var(--muted); font-size: 13px; }
+.list .item button { width: 40px; height: 40px; border-radius: 20px; background: var(--card); color: var(--muted); }
+
+/* Controller (full screen, landscape) */
+.pad { position: fixed; inset: 0; z-index: 60; background: radial-gradient(ellipse at 50% 120%, #1a2147, #05060D 65%); touch-action: none; user-select: none; -webkit-user-select: none; overflow: hidden; }
+.pad .top { position: absolute; top: calc(10px + var(--safe-t)); left: 0; right: 0; display: flex; justify-content: center; gap: 10px; align-items: center; pointer-events: none; }
+.pad .top > * { pointer-events: auto; }
+.pad .pl { font-weight: 800; letter-spacing: .1em; font-size: 13px; padding: 6px 12px; border-radius: 10px; background: linear-gradient(135deg, var(--accent), var(--accent2)); }
+.pad .gt { color: var(--muted); font-size: 13px; max-width: 34vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pad .close { position: absolute; top: calc(10px + var(--safe-t)); left: 14px; width: 44px; height: 44px; border-radius: 22px; background: rgba(255,255,255,.08); display: grid; place-items: center; color: var(--muted); z-index: 2; }
+.pk { position: absolute; display: grid; place-items: center; font-weight: 800; color: rgba(255,255,255,.88); background: rgba(255,255,255,.09);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.12), 0 8px 18px -8px #000; transition: background .05s, transform .05s; }
+.pk.down { background: linear-gradient(145deg, var(--accent), var(--accent2)); transform: scale(.94); }
+.pk.face { width: var(--f); height: var(--f); border-radius: 50%; font-size: calc(var(--f) * .36); }
+.pk.small { height: 34px; width: 76px; border-radius: 17px; font-size: 12px; letter-spacing: .08em; }
+.pk.shoulder { height: 44px; width: 120px; border-radius: 14px; font-size: 15px; }
+.dpad { position: absolute; width: var(--d); height: var(--d); border-radius: 50%; background: rgba(255,255,255,.05); box-shadow: inset 0 0 0 1px rgba(255,255,255,.06); }
+.dpad .arm { position: absolute; background: rgba(255,255,255,.1); border-radius: 10px; }
+.dpad .arm.h { left: 6%; right: 6%; top: 35%; bottom: 35%; } .dpad .arm.v { top: 6%; bottom: 6%; left: 35%; right: 35%; }
+.dpad .lit { position: absolute; width: 30%; height: 30%; border-radius: 10px; background: linear-gradient(145deg, var(--accent), var(--accent2)); opacity: 0; transition: opacity .05s; }
+.dpad .lit.on { opacity: 1; }
+.stick { position: absolute; width: var(--d); height: var(--d); border-radius: 50%; background: rgba(255,255,255,.05); box-shadow: inset 0 0 0 1px rgba(255,255,255,.08); }
+.stick .knob { position: absolute; left: 50%; top: 50%; width: 42%; height: 42%; margin: -21% 0 0 -21%; border-radius: 50%; background: linear-gradient(145deg, #3a4680, #222a52); box-shadow: 0 8px 20px -6px #000; }
+.rotate { position: fixed; inset: 0; z-index: 70; display: none; flex-direction: column; align-items: center; justify-content: center; gap: 16px; background: var(--bg); color: var(--muted); text-align: center; padding: 30px; }
+.rotate svg { width: 64px; height: 64px; color: var(--accent); }
+@media (orientation: portrait) { .pad.open ~ .rotate { display: flex; } }
+.toast { position: fixed; left: 50%; bottom: calc(90px + var(--safe-b)); transform: translateX(-50%) translateY(20px); background: #1c2444; color: var(--text); padding: 12px 20px; border-radius: 22px;
+  font-weight: 600; font-size: 15px; opacity: 0; transition: .25s; z-index: 80; max-width: 90vw; text-align: center; pointer-events: none; }
+.toast.on { opacity: 1; transform: translateX(-50%); }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <svg class="logo" viewBox="0 0 48 48" aria-hidden="true">
+      <defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6E8BFF"/><stop offset="1" stop-color="#FF5FD2"/></linearGradient></defs>
+      <ellipse cx="24" cy="24" rx="20" ry="11" fill="none" stroke="url(#lg)" stroke-width="5"/>
+      <ellipse cx="24" cy="22" rx="8" ry="3.6" fill="none" stroke="url(#lg)" stroke-width="2.5" opacity=".7"/>
+    </svg>
+    <div class="brand">TORUS RETRO TV<small id="tvname">Connecting…</small></div>
+    <div class="dot" id="dot"></div>
+  </header>
+
+  <!-- PLAY -->
+  <section id="t-play">
+    <div id="now" class="now hidden">
+      <span class="sys" id="nowSys"></span>
+      <div class="t" id="nowTitle"></div>
+      <button class="btn primary wide" id="openPad">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M7 7h10a5 5 0 0 1 4.8 6.4l-1.2 4.1a2.5 2.5 0 0 1-4.3.9L14 16h-4l-2.3 2.4a2.5 2.5 0 0 1-4.3-.9l-1.2-4.1A5 5 0 0 1 7 7Zm1 3v1.5H6.5V13H8v1.5h1.5V13H11v-1.5H9.5V10H8Zm8.5 0a1 1 0 1 0 0 2 1 1 0 0 0 0-2Zm-2 2a1 1 0 1 0 0 2 1 1 0 0 0 0-2Z"/></svg>
+        Use as controller</button>
+    </div>
+    <div id="idle">
+      <h1>Remote</h1>
+      <p class="lead">Move around the library on the TV. Start a game and this turns into a controller.</p>
+    </div>
+    <div class="remote">
+      <div class="ring" id="ring">
+        <div class="arrow up" data-k="up"><svg viewBox="0 0 24 24" fill="currentColor"><path d="m12 7 6 7H6z"/></svg></div>
+        <div class="arrow down" data-k="down"><svg viewBox="0 0 24 24" fill="currentColor"><path d="m12 17-6-7h12z"/></svg></div>
+        <div class="arrow left" data-k="left"><svg viewBox="0 0 24 24" fill="currentColor"><path d="m7 12 7-6v12z"/></svg></div>
+        <div class="arrow right" data-k="right"><svg viewBox="0 0 24 24" fill="currentColor"><path d="m17 12-7 6V6z"/></svg></div>
+        <div class="ok" data-k="ok">OK</div>
+      </div>
+    </div>
+    <div class="row3">
+      <button class="round" data-key="back"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M10 6 4 12l6 6v-4h5a3 3 0 0 1 0 6h-2v2h2a5 5 0 0 0 0-10h-5V6z"/></svg>Back</button>
+      <button class="round" data-key="home"><svg viewBox="0 0 24 24" fill="currentColor"><path d="m12 3 9 8h-3v9h-4v-6h-4v6H6v-9H3z"/></svg>Home</button>
+      <button class="round" data-key="menu"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 6h16v2H4zm0 5h16v2H4zm0 5h16v2H4z"/></svg>Menu</button>
+    </div>
+    <form class="typer" id="typer">
+      <input class="field" id="typeText" placeholder="Search the TV…" autocomplete="off" enterkeyhint="search">
+      <button class="btn primary" type="submit">Go</button>
+    </form>
+  </section>
+
+  <!-- GAMES -->
+  <section id="t-games" class="hidden">
+    <h1>Games</h1>
+    <div class="search">
+      <input class="field" id="q" placeholder="Find a game" autocomplete="off" enterkeyhint="search">
+      <div class="chips" id="chips" style="margin-top:12px"></div>
+    </div>
+    <div class="grid" id="grid"></div>
+    <div class="empty hidden" id="noGames"></div>
+  </section>
+
+  <!-- SEND -->
+  <section id="t-send" class="hidden">
+    <h1>Send games</h1>
+    <p class="lead">Games you send are kept on the TV and appear in the library straight away. Big disc games are better on a USB drive or a network folder.</p>
+    <div class="drop" id="drop">
+      <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3 7 8h3.5v7h3V8H17zM5 17v3h14v-3h2v5H3v-5z"/></svg>
+      <div class="big">Choose game files</div>
+      <div class="small">Zipped games are fine. PlayStation discs: send the .cue and its .bin files together, or a .chd.</div>
+      <label class="btn primary"><input type="file" id="files" multiple hidden>Choose files</label>
+    </div>
+    <div id="ups"></div>
+    <h2>On the TV</h2>
+    <div class="list" id="sent"></div>
+  </section>
+
+  <!-- MORE -->
+  <section id="t-more" class="hidden">
+    <h1>Network folder</h1>
+    <p class="lead">Add a shared folder from a NAS or computer. The TV checks it opens, then looks for games.</p>
+    <form id="net" class="card">
+      <label class="l" for="np" style="margin-top:0">Folder</label>
+      <input class="field" id="np" placeholder="\\192.168.1.20\Games" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <label class="l" for="nu">User name</label>
+      <input class="field" id="nu" placeholder="Leave empty for guest" autocomplete="username" autocapitalize="off" spellcheck="false">
+      <label class="l" for="nw">Password</label>
+      <input class="field" id="nw" type="password" autocomplete="current-password">
+      <div style="margin-top:18px"><button class="btn primary wide" id="netGo" type="submit">Add folder</button></div>
+      <div class="msg" id="netMsg"></div>
+    </form>
+    <h2>Where your games come from</h2>
+    <div class="list" id="srcs"></div>
+    <h2>About</h2>
+    <p class="lead">Torus Retro TV <span>__VERSION__</span> · Developed by Jonathan Jackson · torusapps.com<br>This page only works on your home network, with the code from your TV. Nothing is sent anywhere else.</p>
+  </section>
+</div>
+
+<nav class="tabs" id="tabs">
+  <button data-tab="play" class="on"><span class="pill"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 7h10a5 5 0 0 1 4.8 6.4l-1.2 4.1a2.5 2.5 0 0 1-4.3.9L14 16h-4l-2.3 2.4a2.5 2.5 0 0 1-4.3-.9l-1.2-4.1A5 5 0 0 1 7 7Zm1 3v1.5H6.5V13H8v1.5h1.5V13H11v-1.5H9.5V10H8Zm8.5 0a1 1 0 1 0 0 2 1 1 0 0 0 0-2Zm-2 2a1 1 0 1 0 0 2 1 1 0 0 0 0-2Z"/></svg></span>Play</button>
+  <button data-tab="games"><span class="pill"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 4h7v7H4zm9 0h7v7h-7zM4 13h7v7H4zm9 0h7v7h-7z"/></svg></span>Games</button>
+  <button data-tab="send"><span class="pill"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3 7 8h3.5v7h3V8H17zM5 17v3h14v-3h2v5H3v-5z"/></svg></span>Send</button>
+  <button data-tab="more"><span class="pill"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 5h18v6H3zm2 2v2h2V7zm-2 6h18v6H3zm2 2v2h2v-2z"/></svg></span>Network</button>
+</nav>
+
+<div class="scrim" id="scrim"></div>
+<div class="sheet" id="sheet">
+  <div class="grab"></div>
+  <div class="head"><div id="shImg"></div><div><h3 id="shTitle"></h3><div class="meta" id="shMeta"></div></div></div>
+  <div class="acts"><button class="btn primary" id="shPlay">Play on TV</button><button class="btn" id="shFav">Favourite</button></div>
+</div>
+
+<div class="pad hidden" id="pad">
+  <button class="close" id="padClose" aria-label="Close controller"><svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M6.4 5 5 6.4 10.6 12 5 17.6 6.4 19l5.6-5.6 5.6 5.6 1.4-1.4-5.6-5.6L19 6.4 17.6 5 12 10.6z"/></svg></button>
+  <div class="top"><span class="pl" id="padPl">P?</span><span class="gt" id="padGame"></span></div>
+  <div id="padKeys"></div>
+</div>
+<div class="rotate"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 2h10a2 2 0 0 1 2 2v7h-2V4H7v16h5v2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm8.5 12H22v8h-6.5zm-4-1.5 2 2-2 2V15a3 3 0 0 0-3 3H7a4.5 4.5 0 0 1 4.5-4.5z"/></svg>Turn your phone sideways to play</div>
+<div class="toast" id="toast"></div>
+
+<script>
+"use strict";
+const K = "__TOKEN__";
+const $ = id => document.getElementById(id);
+const api = (p, o = {}) => fetch(p + (p.includes("?") ? "&" : "?") + "k=" + K, o);
+let info = {}, games = [], filter = "all";
+
+function toast(t) { const e = $("toast"); e.textContent = t; e.classList.add("on"); clearTimeout(e._t); e._t = setTimeout(() => e.classList.remove("on"), 2600); }
+const buzz = n => { try { navigator.vibrate && navigator.vibrate(n || 10); } catch (_) {} };
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+/* ---------- tabs ---------- */
+document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("#tabs button").forEach(x => x.classList.toggle("on", x === b));
+  ["play", "games", "send", "more"].forEach(t => $("t-" + t).classList.toggle("hidden", t !== b.dataset.tab));
+  if (b.dataset.tab === "games") loadGames();
+  if (b.dataset.tab === "send") loadSent();
+  if (b.dataset.tab === "more") loadSources();
+  window.scrollTo(0, 0);
+});
+
+/* ---------- connection to the TV (status + remote keys) ---------- */
+let ws, wsOk = false;
+function connect() {
+  ws = new WebSocket("ws://" + location.host + "/ws?k=" + K);
+  ws.onopen = () => { wsOk = true; $("dot").classList.add("on"); };
+  ws.onclose = () => { wsOk = false; $("dot").classList.remove("on"); setTimeout(connect, 1500); };
+  ws.onmessage = e => { if (e.data[0] === "s") status(JSON.parse(e.data.slice(1))); };
+}
+function status(i) {
+  info = i;
+  $("tvname").textContent = (i.name || "Torus Retro TV") + " · " + (i.games || 0) + " games";
+  const p = i.playing;
+  $("now").classList.toggle("hidden", !p); $("idle").classList.toggle("hidden", !!p);
+  if (p) { $("nowSys").textContent = p.short; $("nowTitle").textContent = p.title; $("padGame").textContent = p.title; }
+  else if (padOpen) closePad(true);
+}
+function key(k) { if (wsOk) ws.send("k" + k); buzz(8); }
+connect();
+
+/* remote ring: tap or hold-and-slide */
+(() => {
+  const ring = $("ring"); let held = null, rpt;
+  const pick = (x, y) => { const el = document.elementFromPoint(x, y); return el && el.closest("[data-k]"); };
+  const press = el => { if (held) held.classList.remove("pressed"); held = el; clearInterval(rpt);
+    if (!el) return; el.classList.add("pressed"); key(el.dataset.k);
+    if (el.dataset.k !== "ok") rpt = setInterval(() => key(el.dataset.k), 380); };
+  ring.addEventListener("pointerdown", e => { ring.setPointerCapture(e.pointerId); press(pick(e.clientX, e.clientY)); });
+  ring.addEventListener("pointermove", e => { if (!held) return; const el = pick(e.clientX, e.clientY); if (el && el !== held) press(el); });
+  const up = () => { clearInterval(rpt); if (held) held.classList.remove("pressed"); held = null; };
+  ring.addEventListener("pointerup", up); ring.addEventListener("pointercancel", up);
+})();
+document.querySelectorAll("[data-key]").forEach(b => b.onclick = () => key(b.dataset.key));
+$("typer").onsubmit = async e => { e.preventDefault(); const t = $("typeText").value.trim(); if (!t) return;
+  await api("/api/type", { method: "POST", body: t }); $("typeText").value = ""; $("typeText").blur(); toast("Searching on the TV"); };
+
+/* ---------- games ---------- */
+const SYS = [["all", "All"], ["fav", "Favourites"], ["nes", "NES"], ["snes", "SNES"], ["md", "Mega Drive"], ["gb", "Game Boy"], ["gbc", "GBC"], ["gba", "GBA"], ["n64", "N64"], ["ps1", "PlayStation"], ["psp", "PSP"], ["zx", "Spectrum"], ["amiga", "Amiga"]];
+$("chips").innerHTML = SYS.map(([id, n]) => `<button class="chip${id === "all" ? " on" : ""}" data-s="${id}">${n}</button>`).join("");
+$("chips").onclick = e => { const c = e.target.closest(".chip"); if (!c) return; filter = c.dataset.s;
+  document.querySelectorAll(".chip").forEach(x => x.classList.toggle("on", x === c)); draw(); };
+let qT; $("q").oninput = () => { clearTimeout(qT); qT = setTimeout(loadGames, 220); };
+async function loadGames() {
+  try { games = await (await api("/api/games?q=" + encodeURIComponent($("q").value))).json(); } catch (_) { games = []; }
+  draw();
+}
+function draw() {
+  const list = games.filter(g => filter === "all" || (filter === "fav" ? g.fav : g.system === filter));
+  $("grid").innerHTML = list.map(g => `<button class="tile${g.online ? "" : " off"}" data-id="${g.id}">
+    ${g.cover ? `<img loading="lazy" src="/cover/${g.id}?k=${K}" alt="">` : ""}<div class="shade"></div>
+    <span class="ss">${esc(g.short)}</span>${g.fav ? '<span class="fav">♥</span>' : ""}<span class="tt">${esc(g.title)}</span></button>`).join("");
+  const none = !list.length; $("noGames").classList.toggle("hidden", !none);
+  $("noGames").innerHTML = games.length ? "Nothing matches." : "No games yet.<br>Send some from the Send tab, or plug a USB drive into the TV.";
+}
+let sel = null;
+$("grid").onclick = e => { const t = e.target.closest(".tile"); if (!t) return; sel = games.find(g => g.id === t.dataset.id); if (sel) openSheet(); };
+function openSheet() {
+  $("shTitle").textContent = sel.title;
+  $("shMeta").textContent = [sel.short, sel.year].filter(Boolean).join(" · ") + (sel.online ? "" : " · drive unplugged");
+  $("shImg").innerHTML = sel.cover ? `<img src="/cover/${sel.id}?k=${K}" alt="">` : '<div class="ph"></div>';
+  $("shFav").textContent = sel.fav ? "Unfavourite" : "Favourite";
+  $("scrim").classList.add("on"); $("sheet").classList.add("on");
+}
+const closeSheet = () => { $("scrim").classList.remove("on"); $("sheet").classList.remove("on"); };
+$("scrim").onclick = closeSheet;
+$("shPlay").onclick = async () => { const r = await (await api("/api/play?id=" + sel.id, { method: "POST" })).json();
+  closeSheet(); if (r.ok) { toast("Starting " + sel.title); setTimeout(() => $("tabs").children[0].click(), 400); } else toast(r.message || "Couldn't start it"); };
+$("shFav").onclick = async () => { await api("/api/fav?id=" + sel.id, { method: "POST" }); sel.fav = !sel.fav; draw(); closeSheet(); toast(sel.fav ? "Added to favourites" : "Removed from favourites"); };
+
+/* ---------- send ---------- */
+const size = n => n > 1e9 ? (n / 1e9).toFixed(1) + " GB" : n > 1e6 ? (n / 1e6).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1e3)) + " KB";
+const queue = []; let sending = false;
+$("files").onchange = e => { add([...e.target.files]); e.target.value = ""; };
+const drop = $("drop");
+["dragenter", "dragover"].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.add("over"); }));
+["dragleave", "drop"].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.remove("over"); }));
+drop.addEventListener("drop", e => add([...e.dataTransfer.files]));
+function add(fs) {
+  for (const f of fs) {
+    const el = document.createElement("div"); el.className = "upl";
+    el.innerHTML = `<div class="n"><span>${esc(f.name)}</span><span>Waiting</span></div><div class="bar"><i></i></div>`;
+    $("ups").prepend(el); queue.push({ f, el });
+  }
+  next();
+}
+function next() {
+  if (sending || !queue.length) return;
+  sending = true; const { f, el } = queue.shift(); const st = el.querySelector(".n span:last-child"), bar = el.querySelector("i");
+  const x = new XMLHttpRequest();
+  x.open("POST", "/api/upload?k=" + K + "&name=" + encodeURIComponent(f.name));
+  x.upload.onprogress = e => { if (e.lengthComputable) { bar.style.width = (e.loaded / e.total * 100) + "%"; st.textContent = Math.floor(e.loaded / e.total * 100) + "% of " + size(f.size); } };
+  x.onload = () => { let r = {}; try { r = JSON.parse(x.responseText); } catch (_) {}
+    if (r.ok) { el.classList.add("done"); bar.style.width = "100%"; st.textContent = "On the TV"; buzz(20); } else { el.classList.add("fail"); st.textContent = "Not sent"; toast(r.message || "That file didn't send"); }
+    sending = false; loadSent(); next(); };
+  x.onerror = () => { el.classList.add("fail"); st.textContent = "Lost connection"; sending = false; next(); };
+  x.send(f);
+}
+async function loadSent() {
+  let l = []; try { l = await (await api("/api/sent")).json(); } catch (_) {}
+  $("sent").innerHTML = l.length ? l.map(f => `<div class="item"><div class="x"><b>${esc(f.name)}</b><span>${size(f.size)}</span></div>
+    <button data-del="${esc(f.name)}" aria-label="Delete"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M9 3h6l1 2h4v2H4V5h4zm-3 6h12l-1 12H7z"/></svg></button></div>`).join("")
+    : '<div class="empty">Nothing sent yet.</div>';
+}
+$("sent").onclick = async e => { const b = e.target.closest("[data-del]"); if (!b) return;
+  if (!confirm("Delete " + b.dataset.del + " from the TV?")) return;
+  await api("/api/sent/delete?name=" + encodeURIComponent(b.dataset.del), { method: "POST" }); loadSent(); };
+
+/* ---------- network ---------- */
+$("net").onsubmit = async e => {
+  e.preventDefault(); const m = $("netMsg"); m.className = "msg"; m.textContent = "Checking…"; $("netGo").disabled = true;
+  try {
+    const r = await (await api("/api/network", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: $("np").value, user: $("nu").value, pass: $("nw").value }) })).json();
+    if (r.ok) { m.className = "msg good"; m.textContent = "Added. The TV is looking for games now."; $("nw").value = ""; loadSources(); }
+    else { m.className = "msg bad"; m.textContent = r.message || "That didn't work."; }
+  } catch (_) { m.className = "msg bad"; m.textContent = "Lost connection to the TV."; }
+  $("netGo").disabled = false;
+};
+async function loadSources() {
+  let l = []; try { l = await (await api("/api/sources")).json(); } catch (_) {}
+  const kind = { usb: "USB drive", phone: "Sent from phone", network: "Network folder", folder: "Folder" };
+  $("srcs").innerHTML = l.length ? l.map(s => `<div class="item"><div class="x"><b>${esc(s.label)}</b><span>${kind[s.kind] || ""} · ${s.games} files${s.online ? "" : " · can't be reached"}</span></div></div>`).join("")
+    : '<div class="empty">No sources yet.</div>';
+}
+
+/* ---------- controller ---------- */
+const B = { B: 0, Y: 1, SELECT: 2, START: 3, UP: 4, DOWN: 5, LEFT: 6, RIGHT: 7, A: 8, X: 9, L: 10, R: 11, L2: 12, R2: 13 };
+/* Face buttons per system: label and the button the engine expects, set out like the real pad. */
+const LAYOUT = {
+  nes: { face: [["B", B.B, 0, 1], ["A", B.A, 1, 0]], sh: [] },
+  gb: { face: [["B", B.B, 0, 1], ["A", B.A, 1, 0]], sh: [] }, gbc: { face: [["B", B.B, 0, 1], ["A", B.A, 1, 0]], sh: [] },
+  gba: { face: [["B", B.B, 0, 1], ["A", B.A, 1, 0]], sh: [["L", B.L], ["R", B.R]] },
+  snes: { face: "diamond", names: ["Y", "X", "B", "A"], sh: [["L", B.L], ["R", B.R]] },
+  md: { face: [["A", B.Y, 0, 1], ["B", B.B, 1, 0.5], ["C", B.A, 2, 0]], sh: [] },
+  n64: { face: [["B", B.Y, 0, 0.7], ["A", B.B, 1, 0.2]], sh: [["Z", B.L2], ["R", B.R]], stick: true },
+  ps1: { face: "diamond", names: ["□", "△", "✕", "○"], sh: [["L1", B.L], ["R1", B.R]], stick: true },
+  psp: { face: "diamond", names: ["□", "△", "✕", "○"], sh: [["L", B.L], ["R", B.R]], stick: true },
+  zx: { face: [["FIRE", B.B, 0, 0]], sh: [] }, amiga: { face: [["FIRE", B.B, 0, 0.5], ["2", B.A, 1, 0]], sh: [] },
+};
+let padOpen = false, pws = null, mask = 0, sentMask = -1, lock = null, stickOn = false;
+$("openPad").onclick = openPad;
+$("padClose").onclick = () => closePad(false);
+async function openPad() {
+  const p = info.playing; if (!p) return;
+  build(p.system); padOpen = true; $("pad").classList.remove("hidden"); $("pad").classList.add("open");
+  try { await document.documentElement.requestFullscreen({ navigationUI: "hide" }); await screen.orientation.lock("landscape"); } catch (_) {}
+  try { lock = await navigator.wakeLock.request("screen"); } catch (_) {}
+  padConnect();
+}
+function closePad(ended) {
+  padOpen = false; $("pad").classList.add("hidden"); $("pad").classList.remove("open");
+  if (pws) { pws.onclose = null; pws.close(); pws = null; }
+  try { document.exitFullscreen && document.fullscreenElement && document.exitFullscreen(); } catch (_) {}
+  try { lock && lock.release(); } catch (_) {}
+  if (ended) toast("The game has finished");
+}
+function padConnect(i = 0) {
+  if (!padOpen) return;
+  const [a, b] = (info.padPorts || "8495-8499").split("-").map(Number); const port = a + (i % (b - a + 1));
+  const s = new WebSocket("ws://" + location.hostname + ":" + port + "/pad?k=" + K);
+  let opened = false;
+  s.onopen = () => { opened = true; pws = s; sentMask = -1; send(); };
+  s.onmessage = e => { const d = e.data; if (d[0] === "p") { $("padPl").textContent = "PLAYER " + d.slice(1); buzz(40); } else if (d === "x") closePad(true); };
+  s.onclose = () => { if (pws === s) pws = null; if (padOpen) setTimeout(() => padConnect(opened ? 0 : i + 1), opened ? 800 : 300); };
+}
+function send() { if (pws && pws.readyState === 1 && mask !== sentMask) { pws.send("b" + mask); sentMask = mask; } }
+function build(sys) {
+  const L = LAYOUT[sys] || LAYOUT.snes; stickOn = !!L.stick;
+  const W = Math.max(innerWidth, innerHeight), H = Math.min(innerWidth, innerHeight);
+  const d = Math.min(H * 0.5, 230), f = Math.min(H * 0.17, 76);
+  const pk = (cls, label, bit, x, y, extra = "") => `<div class="pk ${cls}" data-b="${bit}" style="left:${x}px;top:${y}px;${extra}">${label}</div>`;
+  let h = `<div style="--d:${d}px;--f:${f}px">`;
+  const lx = W * 0.06, ly = H * 0.56 - d / 2;
+  h += `<div class="dpad" id="dp" style="left:${lx}px;top:${ly}px"><div class="arm h"></div><div class="arm v"></div>
+    <div class="lit" data-d="u" style="left:35%;top:6%"></div><div class="lit" data-d="d" style="left:35%;bottom:6%"></div>
+    <div class="lit" data-d="l" style="left:6%;top:35%"></div><div class="lit" data-d="r" style="right:6%;top:35%"></div></div>`;
+  if (stickOn) h += `<div class="stick" id="st" style="left:${W * 0.34 - d * 0.35}px;top:${H - d * 0.75 - 14}px;width:${d * 0.7}px;height:${d * 0.7}px"><div class="knob"></div></div>`;
+  const cx = W * 0.82, cy = H * 0.56, gap = f * 1.05;
+  if (L.face === "diamond") {
+    const [l, t, b, r] = L.names;
+    h += pk("face", l, B.Y, cx - gap - f / 2, cy - f / 2) + pk("face", t, B.X, cx - f / 2, cy - gap - f / 2) + pk("face", b, B.B, cx - f / 2, cy + gap - f / 2) + pk("face", r, B.A, cx + gap - f / 2, cy - f / 2);
+  } else {
+    const n = L.face.length, ff = n === 1 ? f * 1.5 : f * 1.15;
+    L.face.forEach(([label, bit, col, row]) => {
+      const x = cx - (n - 1) * ff * 0.62 + col * ff * 1.24 - ff / 2, y = cy - ff / 2 + (row - 0.5) * ff * 0.7;
+      h += pk("face", label, bit, x, y, `width:${ff}px;height:${ff}px;font-size:${ff * (label.length > 2 ? 0.2 : 0.36)}px`);
+    });
+  }
+  L.sh.forEach(([label, bit], i) => { h += pk("shoulder", label, bit, i === 0 ? 72 : W - 72 - 120, 12); });
+  h += pk("small", "SELECT", B.SELECT, W / 2 - 86, H - 58) + pk("small", "START", B.START, W / 2 + 10, H - 58);
+  h += `<div class="pk small" data-act="m" style="left:${W / 2 - 38}px;top:${H * 0.2}px">MENU</div>`;
+  h += `<div class="pk small" data-act="f" style="left:${W / 2 - 38}px;top:${H * 0.2 + 46}px">FAST ▸▸</div>`;
+  h += "</div>";
+  $("padKeys").innerHTML = h;
+}
+/* Every touch is looked up each time it moves, so you can roll a thumb across buttons. */
+const touches = new Map();
+function recompute() {
+  let m = 0; let dirs = { u: 0, d: 0, l: 0, r: 0 };
+  document.querySelectorAll("#pad .pk.down").forEach(e => e.classList.remove("down"));
+  for (const t of touches.values()) {
+    if (t.kind === "dp") {
+      const r = t.el.getBoundingClientRect(), dx = t.x - (r.left + r.width / 2), dy = t.y - (r.top + r.height / 2);
+      if (Math.hypot(dx, dy) < r.width * 0.12) continue;
+      const a = Math.atan2(dy, dx) * 180 / Math.PI;
+      if (a > -157.5 && a < -22.5) dirs.u = 1; if (a > 22.5 && a < 157.5) dirs.d = 1;
+      if (a > 112.5 || a < -112.5) dirs.l = 1; if (a > -67.5 && a < 67.5) dirs.r = 1;
+    } else if (t.kind === "b") { m |= 1 << +t.el.dataset.b; t.el.classList.add("down"); }
+  }
+  if (dirs.u) m |= 1 << B.UP; if (dirs.d) m |= 1 << B.DOWN; if (dirs.l) m |= 1 << B.LEFT; if (dirs.r) m |= 1 << B.RIGHT;
+  document.querySelectorAll("#dp .lit").forEach(e => e.classList.toggle("on", !!dirs[e.dataset.d]));
+  if ((m & ~mask) !== 0) buzz(9);
+  mask = m; send();
+}
+function hit(t) {
+  const el = document.elementFromPoint(t.clientX, t.clientY); if (!el) return { kind: "none" };
+  const dp = el.closest("#dp"); if (dp) return { kind: "dp", el: dp };
+  const st = el.closest("#st"); if (st) return { kind: "st", el: st };
+  const b = el.closest("[data-b]"); if (b) return { kind: "b", el: b };
+  const a = el.closest("[data-act]"); if (a) return { kind: "act", el: a };
+  return { kind: "none" };
+}
+function stick(t) {
+  const r = t.el.getBoundingClientRect(), R = r.width / 2;
+  let dx = (t.x - (r.left + R)) / R, dy = (t.y - (r.top + R)) / R; const l = Math.hypot(dx, dy); if (l > 1) { dx /= l; dy /= l; }
+  t.el.firstChild.style.transform = `translate(${dx * R * 0.6}px,${dy * R * 0.6}px)`;
+  if (pws && pws.readyState === 1) pws.send("a" + Math.round(dx * 32767) + "," + Math.round(dy * 32767));
+}
+const pad = $("pad");
+pad.addEventListener("touchstart", e => {
+  e.preventDefault();
+  for (const t of e.changedTouches) {
+    const h = hit(t); const rec = { ...h, x: t.clientX, y: t.clientY }; touches.set(t.identifier, rec);
+    if (h.kind === "st") stick(rec);
+    if (h.kind === "act") { buzz(20); h.el.classList.add("down");
+      if (h.el.dataset.act === "m") pws && pws.send("m"); else pws && pws.send("f1"); }
+  }
+  recompute();
+}, { passive: false });
+pad.addEventListener("touchmove", e => {
+  e.preventDefault();
+  for (const t of e.changedTouches) {
+    const rec = touches.get(t.identifier); if (!rec) continue; rec.x = t.clientX; rec.y = t.clientY;
+    if (rec.kind === "st") { stick(rec); continue; }
+    if (rec.kind === "dp" || rec.kind === "act") continue;
+    const h = hit(t); if (h.kind === "b" || h.kind === "none") { rec.kind = h.kind; rec.el = h.el; }
+  }
+  recompute();
+}, { passive: false });
+const end = e => {
+  for (const t of e.changedTouches) {
+    const rec = touches.get(t.identifier); touches.delete(t.identifier); if (!rec) continue;
+    if (rec.kind === "st") { rec.el.firstChild.style.transform = ""; pws && pws.send("a0,0"); }
+    if (rec.kind === "act") { rec.el.classList.remove("down"); if (rec.el.dataset.act === "f") pws && pws.send("f0"); }
+  }
+  recompute();
+};
+pad.addEventListener("touchend", end); pad.addEventListener("touchcancel", end);
+addEventListener("resize", () => { if (padOpen && info.playing) build(info.playing.system); });
+document.addEventListener("visibilitychange", () => { if (document.hidden && padOpen) { touches.clear(); mask = 0; send(); } });
+</script>
+</body>
+</html>

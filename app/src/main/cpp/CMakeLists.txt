@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(retrotv C CXX)
+add_library(retrotv SHARED host.cpp)
+target_link_libraries(retrotv log android EGL GLESv3 aaudio dl z)
+target_link_options(retrotv PRIVATE "-Wl,-z,max-page-size=16384")

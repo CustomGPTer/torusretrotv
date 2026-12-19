@@ -1,0 +1,36 @@
+TORUS RETRO TV
+Copyright (c) 2026 Jonathan Jackson. Released under the GNU General Public License, version 3 or later. The complete source code is published with every release on torusapps.com and GitHub.
+
+No games are included. Play only games you own.
+
+GAME ENGINES (loaded by Torus Retro TV, each under its own licence)
+- FCEUmm (NES) - GNU GPL version 2 or later. https://github.com/libretro/libretro-fceumm
+- Snes9x (Super NES) - Snes9x licence: free for non-commercial use, source available. https://github.com/libretro/snes9x
+- Genesis Plus GX (Mega Drive) - non-commercial licence, source available. https://github.com/libretro/Genesis-Plus-GX
+- mGBA (Game Boy, Game Boy Color, Game Boy Advance) - Mozilla Public License 2.0. https://github.com/libretro/mgba
+- PCSX ReARMed (PlayStation) - GNU GPL version 2. https://github.com/libretro/pcsx_rearmed
+- PPSSPP (PlayStation Portable) - GNU GPL version 2 or later. https://github.com/hrydgard/ppsspp
+- Mupen64Plus-Next with GLideN64 (Nintendo 64) - GNU GPL version 2. https://github.com/libretro/mupen64plus-libretro-nx
+- Fuse (ZX Spectrum) - GNU GPL version 3. https://github.com/libretro/fuse-libretro
+- PUAE (Amiga) - GNU GPL version 2. https://github.com/libretro/libretro-uae
+The engines are unmodified; the exact source revisions are listed in the source code package (tools/build_engines.sh).
+Because Snes9x and Genesis Plus GX may not be used commercially, Torus Retro TV is free, with no adverts and nothing to buy.
+
+GAME CATALOGUE
+Game names, years, publishers, genres and player counts come from libretro-database (https://github.com/libretro/libretro-database), licensed under Creative Commons Attribution-ShareAlike 4.0. Optional cover pictures are fetched from the libretro thumbnail library when "Download covers" is on.
+
+TYPEFACE
+Outfit - Copyright 2021 The Outfit Project Authors (https://github.com/Outfitio/Outfit-Fonts). SIL Open Font License 1.1.
+
+LIBRARIES
+- Kotlin, kotlinx.coroutines, kotlinx.serialization - Apache License 2.0 (JetBrains).
+- AndroidX and Jetpack Compose - Apache License 2.0 (The Android Open Source Project).
+- Coil - Apache License 2.0.
+- ZXing core - Apache License 2.0.
+- SMBJ (network folders) - Apache License 2.0 (Jeroen van Erp). asn-one - Apache License 2.0.
+- MBassador - MIT License. SLF4J API - MIT License.
+- Bouncy Castle lightweight cryptography - Bouncy Castle Licence (MIT-style), Legion of the Bouncy Castle Inc.
+
+SOUNDS AND ARTWORK
+The opening sound, menu sounds, menu music, icons and system artwork are original to Torus Retro TV.
+Names of games and systems are trademarks of their owners and are used only to describe them. Torus Retro TV is not connected with any of them.

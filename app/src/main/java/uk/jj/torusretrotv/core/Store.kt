@@ -1,0 +1,139 @@
+package uk.jj.torusretrotv.core
+
+import android.content.Context
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import java.io.File
+
+/** One JSON file on the TV, kept in memory as a flow and written back (atomically) shortly after each change. */
+class JsonStore<T>(private val file: File, private val serializer: KSerializer<T>, default: () -> T) {
+    private val _flow = MutableStateFlow(read() ?: default())
+    val flow: StateFlow<T> = _flow
+    val value: T get() = _flow.value
+
+    init {
+        @OptIn(FlowPreview::class)
+        scope.launch { _flow.drop(1).debounce(400).collect { write(it) } }
+    }
+
+    fun update(f: (T) -> T) { synchronized(this) { _flow.value = f(_flow.value) } }
+    fun set(v: T) { _flow.value = v }
+
+    /** Reads the file again (after another process changed it). */
+    fun reload() { read()?.let { _flow.value = it } }
+
+    /** Writes now (used before the app may be killed). */
+    fun flush() = write(_flow.value)
+
+    private fun read(): T? = runCatching { if (file.exists()) json.decodeFromString(serializer, file.readText()) else null }.getOrNull()
+
+    @Synchronized private fun write(v: T) {
+        runCatching {
+            file.parentFile?.mkdirs()
+            val tmp = File(file.path + ".tmp")
+            tmp.writeText(json.encodeToString(serializer, v))
+            if (!tmp.renameTo(file)) { file.delete(); tmp.renameTo(file) }
+        }
+    }
+
+    companion object {
+        val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; coerceInputValues = true }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    }
+}
+
+enum class AppTheme(val label: String) { MIDNIGHT("Midnight"), ARCADE("Arcade"), CARBON("Carbon"), SUNSET("Sunset"), OCEAN("Ocean"), FOREST("Forest") }
+enum class RegionPref(val label: String) { EUROPE("UK and Europe first"), USA("USA first"), JAPAN("Japan first"), ALL("Show every version") }
+enum class ResumeMode(val label: String) { AUTO("Automatic"), ASK("Ask each time"), OFF("Off") }
+
+@Serializable
+data class Settings(
+    val theme: AppTheme = AppTheme.MIDNIGHT,
+    val introOnStart: Boolean = true,
+    val introSound: Boolean = true,
+    val uiSounds: Boolean = true,
+    val music: Boolean = false,
+    val musicVolume: Float = 0.35f,
+    val lightMotion: Boolean = false,
+    val coverDownload: Boolean = true,
+    val region: RegionPref = RegionPref.EUROPE,
+    val resume: ResumeMode = ResumeMode.AUTO,
+    val rewind: Boolean = true,
+    val lowLatency: Boolean = true,
+    val looks: Map<String, String> = emptyMap(),
+    val screensaver: Boolean = true,
+    val screensaverMinutes: Int = 5,
+    val autoUpdate: Boolean = true,
+    val tvName: String = "",
+    val linkToken: String = "",
+    val phoneLink: Boolean = true,
+    val profile: String = "p1",
+    val askProfile: Boolean = true,
+    val firstRunDone: Boolean = false,
+    /** Controllers (by their Android descriptor) labelled the Nintendo way round: A right, B bottom. */
+    val swapFace: List<String> = emptyList(),
+)
+
+@Serializable
+data class Profile(
+    val id: String,
+    val name: String,
+    val colour: Int = 0,
+    val kids: Boolean = false,
+    val favourites: List<String> = emptyList(),
+    val recent: List<String> = emptyList(),
+    val playSeconds: Map<String, Long> = emptyMap(),
+    val lastPlayed: Map<String, Long> = emptyMap(),
+    val collections: List<UserCollection> = emptyList(),
+)
+
+@Serializable
+data class UserCollection(val id: String, val name: String, val games: List<String> = emptyList())
+
+@Serializable
+data class Profiles(val list: List<Profile> = listOf(Profile("p1", "Player 1", 0)))
+
+/** The app's saved state: settings and profiles. Library data lives in [uk.jj.torusretrotv.library.Library]. */
+object Store {
+    lateinit var settings: JsonStore<Settings>; private set
+    lateinit var profiles: JsonStore<Profiles>; private set
+    lateinit var dir: File; private set
+    private var ready = false
+
+    fun init(c: Context) {
+        if (ready) return
+        dir = c.filesDir
+        settings = JsonStore(File(dir, "settings.json"), Settings.serializer()) { Settings() }
+        profiles = JsonStore(File(dir, "profiles.json"), Profiles.serializer()) { Profiles() }
+        ready = true
+    }
+
+    val profile: Profile get() = profiles.value.list.firstOrNull { it.id == settings.value.profile } ?: profiles.value.list.first()
+
+    fun updateProfile(id: String = profile.id, f: (Profile) -> Profile) =
+        profiles.update { ps -> ps.copy(list = ps.list.map { if (it.id == id) f(it) else it }) }
+
+    fun toggleFavourite(gameId: String) = updateProfile { p ->
+        p.copy(favourites = if (gameId in p.favourites) p.favourites - gameId else listOf(gameId) + p.favourites)
+    }
+
+    fun markPlayed(gameId: String, seconds: Long) = updateProfile { p ->
+        p.copy(
+            recent = (listOf(gameId) + p.recent.filter { it != gameId }).take(40),
+            playSeconds = p.playSeconds + (gameId to ((p.playSeconds[gameId] ?: 0) + seconds)),
+            lastPlayed = p.lastPlayed + (gameId to System.currentTimeMillis()),
+        )
+    }
+
+    fun flushAll() { if (ready) { settings.flush(); profiles.flush() } }
+}

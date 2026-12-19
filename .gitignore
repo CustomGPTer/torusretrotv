@@ -1,0 +1,13 @@
+build/
+.gradle/
+.kotlin/
+local.properties
+keys/
+*.jks
+*.pem
+*.der
+
+# Native build output
+app/.cxx/
+engines-src/
+robolectric-deps/
