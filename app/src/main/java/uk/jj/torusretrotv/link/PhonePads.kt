@@ -30,7 +30,9 @@ class PhonePads(private val input: Input, private val onButtons: (player: Int, m
         val token = Store.settings.value.linkToken
         if (r.path != "/pad" || token.isBlank() || r.query["k"] != token) { ws.close(); return }
         val device = -100 - ids.incrementAndGet()
-        val player = input.portFor(device) + 1
+        val port = input.portFor(device)
+        if (port < 0) { runCatching { ws.send("x") }; ws.close(); return }
+        val player = port + 1
         phones += ws
         ws.send("p$player")
         var ff = false; var rw = false

@@ -56,6 +56,12 @@ class GameActivity : ComponentActivity() {
     @Volatile private var surfaceSeen = false
     private var lastSram = 0L
     private var lastSramBytes: ByteArray? = null
+    private var sramFailing = false
+    private val devices = object : android.hardware.input.InputManager.InputDeviceListener {
+        override fun onInputDeviceAdded(id: Int) {}
+        override fun onInputDeviceChanged(id: Int) {}
+        override fun onInputDeviceRemoved(id: Int) { input.forget(id) }
+    }
     private var quitting = false
 
     // What the overlay shows.
@@ -114,6 +120,8 @@ class GameActivity : ComponentActivity() {
         input = Input(Engines.triggersFree(sys), computer = sys.id == "zx" || sys.id == "amiga", swapped = Store.settings.value.swapFace.toSet())
         input.onAction = { a -> runOnUiThread { action(a) } }
         input.onPlayers = { n -> if (n > 1) runOnUiThread { flash("Player $n joined") } }
+        input.onFull = { runOnUiThread { flash("All four players are taken. Disconnect a controller to free a player.") } }
+        (getSystemService(INPUT_SERVICE) as android.hardware.input.InputManager).registerInputDeviceListener(devices, null)
         // Network games: the folder's sign-in comes with the game, sealed.
         intent.getStringExtra(EXTRA_NET_ROOT)?.let { root ->
             val user = intent.getStringExtra(EXTRA_NET_USER) ?: ""; val secret = intent.getStringExtra(EXTRA_NET_SECRET) ?: ""
@@ -205,20 +213,29 @@ class GameActivity : ComponentActivity() {
         Native.configure(Engines.lookCode(look), s.rewind && Engines.canRewind(sys), s.lowLatency && Engines.canRunAhead(sys), 0f)
     }
 
-    /** Writes in-game saves when they've changed (GL thread). */
-    private fun saveSram() {
-        val b = Native.getSram() ?: return
-        if (lastSramBytes?.contentEquals(b) == true) return
-        lastSramBytes = b
-        runCatching { val f = Saves.sram(game); val t = File(f.path + ".tmp"); t.writeBytes(b); t.renameTo(f) }
+    /**
+     * Writes in-game saves when they've changed (GL thread). The bytes only count as saved once the file is in
+     * place, so a failed write is tried again next time (every 30 seconds, on pause and on quit).
+     */
+    private fun saveSram(): Boolean {
+        val b = Native.getSram() ?: return true
+        if (lastSramBytes?.contentEquals(b) == true) return true
+        val ok = runCatching {
+            val f = Saves.sram(game); val t = File(f.path + ".tmp")
+            t.writeBytes(b)
+            if (!t.renameTo(f)) { t.delete(); error("rename failed") }
+        }.isSuccess
+        if (ok) { lastSramBytes = b; sramFailing = false }
+        else if (!sramFailing) { sramFailing = true; runOnUiThread { flash("The in-game save couldn't be written. Check the TV's free space. It will keep trying.") } }
+        return ok
     }
 
     /** Runs [block] on the GL thread and waits for it. */
-    private fun onGl(timeoutMs: Long = 4000, block: () -> Unit) {
-        val v = view ?: return
+    private fun onGl(timeoutMs: Long = 4000, block: () -> Unit): Boolean {
+        val v = view ?: return false
         val latch = CountDownLatch(1)
         v.queueEvent { try { block() } finally { latch.countDown() } }
-        latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+        return latch.await(timeoutMs, TimeUnit.MILLISECONDS)
     }
 
     private fun shot(): Bitmap? {
@@ -229,19 +246,28 @@ class GameActivity : ComponentActivity() {
     }
 
     /** Takes the game's state and picture on the GL thread, then writes them (in the background when [background]). */
-    private fun writeState(state: File, png: File, background: Boolean = false) {
+    /**
+     * Returns true only once the state file is really in place. On any failure the earlier file is kept and its
+     * picture is left alone. (A background write reports true when the state was captured.)
+     */
+    private fun writeState(state: File, png: File, background: Boolean = false): Boolean {
         var data: ByteArray? = null; var pic: Bitmap? = null
-        onGl { data = Native.saveState(); pic = shot(); saveSram() }
-        val d = data ?: return
-        val write = Runnable {
+        val done = onGl { data = Native.saveState(); pic = shot(); saveSram() }
+        val d = data
+        if (!done || d == null || d.isEmpty()) return false
+        val write = {
             synchronized(writeLock) {
-                runCatching {
-                    val t = File(state.path + ".tmp"); t.writeBytes(d); t.renameTo(state)
-                    pic?.let { b -> png.outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 90, it) } }
-                }
+                val ok = runCatching {
+                    val t = File(state.path + ".tmp")
+                    t.writeBytes(d)
+                    if (!t.renameTo(state)) { t.delete(); error("rename failed") }
+                }.isSuccess
+                if (ok) pic?.let { b -> runCatching { val pt = File(png.path + ".tmp"); pt.outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 90, it) }; if (!pt.renameTo(png)) pt.delete() } }
+                ok
             }
         }
-        if (background) Thread(write, "save").start() else write.run()
+        if (background) { Thread({ write() }, "save").start(); return true }
+        return write()
     }
     private val writeLock = Any()
 
@@ -251,8 +277,11 @@ class GameActivity : ComponentActivity() {
 
     fun saveSlot(n: Int) {
         lifecycleScope.launch(Dispatchers.IO) {
-            writeState(Saves.slot(game, n), Saves.slotShot(game, n))
-            withContext(Dispatchers.Main) { slotsVersion++; flash("Saved to slot $n") }
+            val ok = writeState(Saves.slot(game, n), Saves.slotShot(game, n))
+            withContext(Dispatchers.Main) {
+                if (ok) { slotsVersion++; flash("Saved to slot $n") }
+                else flash("Slot $n couldn't be saved. Check the TV's free space. The earlier save in this slot is kept.")
+            }
         }
     }
 
@@ -361,6 +390,8 @@ class GameActivity : ComponentActivity() {
             playedMs = played(); started = 0
             // Big saves (PSP) can take a moment to write: do it off the main thread.
             saveResume(background = true)
+            // With automatic resume off, still write the in-game save when leaving.
+            if (Store.settings.value.resume == ResumeMode.OFF) onGl { saveSram() }
             onGl { Native.setPaused(true) }
         }
         view?.onPause()
@@ -373,6 +404,7 @@ class GameActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        runCatching { (getSystemService(INPUT_SERVICE) as android.hardware.input.InputManager).unregisterInputDeviceListener(devices) }
         pad?.stop()
         content.close()
         super.onDestroy()

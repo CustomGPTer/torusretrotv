@@ -27,6 +27,9 @@ class Input(private val triggersFree: Boolean, private val computer: Boolean = f
     private val trigHeld = IntArray(4)
     var onAction: ((Action) -> Unit)? = null
     var onPlayers: ((Int) -> Unit)? = null
+    /** A controller arrived when all four players were already taken (told once per controller). */
+    var onFull: (() -> Unit)? = null
+    private val refused = HashSet<Int>()
 
     private val padCache = HashMap<Int, Boolean>()
 
@@ -36,23 +39,27 @@ class Input(private val triggersFree: Boolean, private val computer: Boolean = f
         src and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD || src and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK
     }
 
+    /** The player a controller steers, or -1 when all four players are taken (its input is then ignored, never given to player 1). */
     @Synchronized fun portFor(deviceId: Int): Int {
         ports[deviceId]?.let { return it }
         if (!isPad(deviceId)) return 0
-        val p = (0..3).firstOrNull { it !in ports.values } ?: 0
+        val p = (0..3).firstOrNull { it !in ports.values }
+        if (p == null) { if (refused.add(deviceId)) onFull?.invoke(); return -1 }
+        refused.remove(deviceId)
         ports[deviceId] = p; onPlayers?.invoke(ports.size)
         return p
     }
 
     /** A phone controller's whole button state. */
-    @Synchronized fun virtual(deviceId: Int, mask: Int) { val p = portFor(deviceId); masks[p] = mask; push(p) }
+    @Synchronized fun virtual(deviceId: Int, mask: Int) { val p = portFor(deviceId); if (p < 0) return; masks[p] = mask; push(p) }
 
-    @Synchronized fun virtualStick(deviceId: Int, x: Int, y: Int) { val p = portFor(deviceId); Native.setAxis(p, 0, x.coerceIn(-32767, 32767)); Native.setAxis(p, 1, y.coerceIn(-32767, 32767)) }
+    @Synchronized fun virtualStick(deviceId: Int, x: Int, y: Int) { val p = portFor(deviceId); if (p < 0) return; Native.setAxis(p, 0, x.coerceIn(-32767, 32767)); Native.setAxis(p, 1, y.coerceIn(-32767, 32767)) }
 
     /** A phone went away: let go of its buttons and free its player slot. */
     @Synchronized fun forget(deviceId: Int) {
+        refused.remove(deviceId); padCache.remove(deviceId)
         val p = ports.remove(deviceId) ?: return
-        masks[p] = 0; hats[p] = 0; trig[p] = 0; trigHeld[p] = 0; push(p); Native.setAxis(p, 0, 0); Native.setAxis(p, 1, 0)
+        masks[p] = 0; hats[p] = 0; trig[p] = 0; trigHeld[p] = 0; push(p); for (a in 0..3) Native.setAxis(p, a, 0)
     }
 
     /** Pads whose face buttons are labelled the Nintendo way round (set per pad in Settings > Controllers). */
@@ -125,6 +132,7 @@ class Input(private val triggersFree: Boolean, private val computer: Boolean = f
         if (e.repeatCount > 0) return button(code) != null
         val b = button(code) ?: return false
         val p = portFor(e.deviceId)
+        if (p < 0) return true
         if (triggersFree && (b == Pad.L2 || b == Pad.R2)) {
             onAction?.invoke(if (b == Pad.L2) (if (down) Action.REWIND_ON else Action.REWIND_OFF) else (if (down) Action.FF_ON else Action.FF_OFF))
             return true
@@ -141,6 +149,7 @@ class Input(private val triggersFree: Boolean, private val computer: Boolean = f
     @Synchronized fun motion(e: MotionEvent): Boolean {
         if (e.source and InputDevice.SOURCE_JOYSTICK != InputDevice.SOURCE_JOYSTICK || e.action != MotionEvent.ACTION_MOVE) return false
         val p = portFor(e.deviceId)
+        if (p < 0) return true
         fun axis(a: Int): Float { val v = e.getAxisValue(a); return if (abs(v) < 0.12f) 0f else v }
         fun s(v: Float) = (v * 32767f).roundToInt().coerceIn(-32768, 32767)
         Native.setAxis(p, 0, s(axis(MotionEvent.AXIS_X))); Native.setAxis(p, 1, s(axis(MotionEvent.AXIS_Y)))
@@ -172,5 +181,6 @@ class Input(private val triggersFree: Boolean, private val computer: Boolean = f
 
     private fun push(p: Int) = Native.setButtons(p, masks[p] or hats[p] or trig[p])
 
-    @Synchronized fun releaseAll() { for (p in 0..3) { masks[p] = 0; hats[p] = 0; trig[p] = 0; trigHeld[p] = 0; Native.setButtons(p, 0) } }
+    /** Lets go of everything on every player, sticks included (used when pausing, so nothing is still held or turning on resume). */
+    @Synchronized fun releaseAll() { for (p in 0..3) { masks[p] = 0; hats[p] = 0; trig[p] = 0; trigHeld[p] = 0; Native.setButtons(p, 0); for (a in 0..3) Native.setAxis(p, a, 0) } }
 }
