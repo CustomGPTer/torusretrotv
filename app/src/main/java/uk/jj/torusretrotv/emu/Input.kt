@@ -21,15 +21,21 @@ class Input(private val triggersFree: Boolean, private val computer: Boolean = f
     enum class Action { MENU, REWIND_ON, REWIND_OFF, FF_ON, FF_OFF, FF_TOGGLE }
 
     private val ports = LinkedHashMap<Int, Int>()
-    private val masks = IntArray(4)
-    private val hats = IntArray(4)
-    private val trig = IntArray(4)
-    private val trigHeld = IntArray(4)
+    /** Each controller's own buttons, combined per player only when sent, so one can't cancel another's. */
+    private val devMasks = HashMap<Int, Int>()
+    private val devHats = HashMap<Int, Int>()
+    private val devTrig = HashMap<Int, Int>()
+    private val trigHeld = HashMap<Int, Int>()
+    /** Which controllers are holding fast-forward (1) or rewind (2), so letting go or unplugging always ends it. */
+    private val speedHeld = HashMap<Int, Int>()
     var onAction: ((Action) -> Unit)? = null
+    /** A controller took a player: the player number it steers (1 to 4). */
     var onPlayers: ((Int) -> Unit)? = null
     /** A controller arrived when all four players were already taken (told once per controller). */
     var onFull: (() -> Unit)? = null
     private val refused = HashSet<Int>()
+    /** While the pause menu is up, phones' game buttons and sticks are ignored (they steer the menu instead). */
+    @Volatile var suspended = false
 
     private val padCache = HashMap<Int, Boolean>()
 
@@ -46,21 +52,44 @@ class Input(private val triggersFree: Boolean, private val computer: Boolean = f
         val p = (0..3).firstOrNull { it !in ports.values }
         if (p == null) { if (refused.add(deviceId)) onFull?.invoke(); return -1 }
         refused.remove(deviceId)
-        ports[deviceId] = p; onPlayers?.invoke(ports.size)
+        ports[deviceId] = p; onPlayers?.invoke(p + 1)
         return p
     }
 
+    /** The player a controller already steers, without giving it one (-1 if none yet). */
+    @Synchronized private fun existingPort(deviceId: Int): Int = ports[deviceId] ?: if (!isPad(deviceId)) 0 else -1
+
     /** A phone controller's whole button state. */
-    @Synchronized fun virtual(deviceId: Int, mask: Int) { val p = portFor(deviceId); if (p < 0) return; masks[p] = mask; push(p) }
+    @Synchronized fun virtual(deviceId: Int, mask: Int) {
+        if (suspended) return
+        val p = portFor(deviceId); if (p < 0) return
+        devMasks[deviceId] = mask; push(p)
+    }
 
-    @Synchronized fun virtualStick(deviceId: Int, x: Int, y: Int) { val p = portFor(deviceId); if (p < 0) return; Native.setAxis(p, 0, x.coerceIn(-32767, 32767)); Native.setAxis(p, 1, y.coerceIn(-32767, 32767)) }
+    /** A phone's stick: [right] for the second stick (N64 C buttons, PlayStation right stick). */
+    @Synchronized fun virtualStick(deviceId: Int, x: Int, y: Int, right: Boolean = false) {
+        if (suspended) return
+        val p = portFor(deviceId); if (p < 0) return
+        val a = if (right) 2 else 0
+        Native.setAxis(p, a, x.coerceIn(-32767, 32767)); Native.setAxis(p, a + 1, y.coerceIn(-32767, 32767))
+    }
 
-    /** A phone went away: let go of its buttons and free its player slot. */
+    /** A controller or phone went away: let go of its buttons and anything it held (rewind, fast-forward) and free its player. */
     @Synchronized fun forget(deviceId: Int) {
         refused.remove(deviceId); padCache.remove(deviceId)
+        releaseSpeed(deviceId)
+        devMasks.remove(deviceId); devHats.remove(deviceId); devTrig.remove(deviceId); trigHeld.remove(deviceId)
         val p = ports.remove(deviceId) ?: return
-        masks[p] = 0; hats[p] = 0; trig[p] = 0; trigHeld[p] = 0; push(p); for (a in 0..3) Native.setAxis(p, a, 0)
+        push(p); for (a in 0..3) Native.setAxis(p, a, 0)
     }
+
+    /** Fast-forward or rewind from one controller: on when it presses, off when it lets go (or disappears). */
+    private fun speed(deviceId: Int, bit: Int, down: Boolean) {
+        val held = speedHeld[deviceId] ?: 0
+        if (down && held and bit == 0) { speedHeld[deviceId] = held or bit; onAction?.invoke(if (bit == 1) Action.FF_ON else Action.REWIND_ON) }
+        if (!down && held and bit != 0) { speedHeld[deviceId] = held and bit.inv(); onAction?.invoke(if (bit == 1) Action.FF_OFF else Action.REWIND_OFF) }
+    }
+    private fun releaseSpeed(deviceId: Int) { speed(deviceId, 1, false); speed(deviceId, 2, false); speedHeld.remove(deviceId) }
 
     /** Pads whose face buttons are labelled the Nintendo way round (set per pad in Settings > Controllers). */
     private fun swap(e: KeyEvent): Int {
@@ -126,31 +155,40 @@ class Input(private val triggersFree: Boolean, private val computer: Boolean = f
         val code = swap(e)
         when (code) {
             KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_BUTTON_MODE, KeyEvent.KEYCODE_ESCAPE -> { if (!down && !e.isCanceled) onAction?.invoke(Action.MENU); return true }
-            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { onAction?.invoke(if (down) Action.FF_ON else Action.FF_OFF); return true }
-            KeyEvent.KEYCODE_MEDIA_REWIND -> { onAction?.invoke(if (down) Action.REWIND_ON else Action.REWIND_OFF); return true }
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { if (e.repeatCount == 0) speed(e.deviceId, 1, down); return true }
+            KeyEvent.KEYCODE_MEDIA_REWIND -> { if (e.repeatCount == 0) speed(e.deviceId, 2, down); return true }
         }
         if (e.repeatCount > 0) return button(code) != null
         val b = button(code) ?: return false
         val p = portFor(e.deviceId)
         if (p < 0) return true
-        if (triggersFree && (b == Pad.L2 || b == Pad.R2)) {
-            onAction?.invoke(if (b == Pad.L2) (if (down) Action.REWIND_ON else Action.REWIND_OFF) else (if (down) Action.FF_ON else Action.FF_OFF))
-            return true
-        }
+        if (triggersFree && (b == Pad.L2 || b == Pad.R2)) { speed(e.deviceId, if (b == Pad.L2) 2 else 1, down); return true }
         if (!triggersFree && b == Pad.R3) { if (down) onAction?.invoke(Action.FF_TOGGLE); return true }
-        masks[p] = if (down) masks[p] or (1 shl b) else masks[p] and (1 shl b).inv()
+        val id = e.deviceId
+        var m = devMasks[id] ?: 0
+        m = if (down) m or (1 shl b) else m and (1 shl b).inv()
         // Select + Start together opens the menu, for pads without a home button.
         val both = (1 shl Pad.SELECT) or (1 shl Pad.START)
-        if (down && masks[p] and both == both) { masks[p] = masks[p] and both.inv(); push(p); onAction?.invoke(Action.MENU); return true }
+        if (down && m and both == both) { devMasks[id] = m and both.inv(); push(p); onAction?.invoke(Action.MENU); return true }
+        devMasks[id] = m
         push(p)
         return true
     }
 
     @Synchronized fun motion(e: MotionEvent): Boolean {
         if (e.source and InputDevice.SOURCE_JOYSTICK != InputDevice.SOURCE_JOYSTICK || e.action != MotionEvent.ACTION_MOVE) return false
-        val p = portFor(e.deviceId)
-        if (p < 0) return true
         fun axis(a: Int): Float { val v = e.getAxisValue(a); return if (abs(v) < 0.12f) 0f else v }
+        val id = e.deviceId
+        // A pad resting or drifting doesn't take a player: only a deliberate push past the dead zone does.
+        var p = existingPort(id)
+        if (p < 0) {
+            val deliberate = listOf(MotionEvent.AXIS_X, MotionEvent.AXIS_Y, MotionEvent.AXIS_Z, MotionEvent.AXIS_RZ).any { abs(axis(it)) > 0.5f } ||
+                abs(e.getAxisValue(MotionEvent.AXIS_HAT_X)) > 0.5f || abs(e.getAxisValue(MotionEvent.AXIS_HAT_Y)) > 0.5f ||
+                maxOf(e.getAxisValue(MotionEvent.AXIS_LTRIGGER), e.getAxisValue(MotionEvent.AXIS_RTRIGGER)) > 0.5f
+            if (!deliberate) return true
+            p = portFor(id)
+        }
+        if (p < 0) return true
         fun s(v: Float) = (v * 32767f).roundToInt().coerceIn(-32768, 32767)
         Native.setAxis(p, 0, s(axis(MotionEvent.AXIS_X))); Native.setAxis(p, 1, s(axis(MotionEvent.AXIS_Y)))
         Native.setAxis(p, 2, s(axis(MotionEvent.AXIS_Z))); Native.setAxis(p, 3, s(axis(MotionEvent.AXIS_RZ)))
@@ -159,28 +197,42 @@ class Input(private val triggersFree: Boolean, private val computer: Boolean = f
         var h = 0
         if (hx < -0.5f) h = h or (1 shl Pad.LEFT); if (hx > 0.5f) h = h or (1 shl Pad.RIGHT)
         if (hy < -0.5f) h = h or (1 shl Pad.UP); if (hy > 0.5f) h = h or (1 shl Pad.DOWN)
-        hats[p] = h
+        devHats[id] = h
         // Analogue triggers.
         val lt = maxOf(e.getAxisValue(MotionEvent.AXIS_LTRIGGER), e.getAxisValue(MotionEvent.AXIS_BRAKE))
         val rt = maxOf(e.getAxisValue(MotionEvent.AXIS_RTRIGGER), e.getAxisValue(MotionEvent.AXIS_GAS))
         var t = 0
         if (lt > 0.5f) t = t or (1 shl Pad.L2); if (rt > 0.5f) t = t or (1 shl Pad.R2)
         // Edges are found against the triggers' real state, so letting go always ends rewind/fast-forward.
-        if (t != trigHeld[p]) {
-            val changed = t xor trigHeld[p]
-            trigHeld[p] = t
+        val was = trigHeld[id] ?: 0
+        if (t != was) {
+            trigHeld[id] = t
             if (triggersFree) {
-                if (changed and (1 shl Pad.L2) != 0) onAction?.invoke(if (t and (1 shl Pad.L2) != 0) Action.REWIND_ON else Action.REWIND_OFF)
-                if (changed and (1 shl Pad.R2) != 0) onAction?.invoke(if (t and (1 shl Pad.R2) != 0) Action.FF_ON else Action.FF_OFF)
+                speed(id, 2, t and (1 shl Pad.L2) != 0)
+                speed(id, 1, t and (1 shl Pad.R2) != 0)
             }
         }
-        trig[p] = if (triggersFree) 0 else t
+        devTrig[id] = if (triggersFree) 0 else t
         push(p)
         return true
     }
 
-    private fun push(p: Int) = Native.setButtons(p, masks[p] or hats[p] or trig[p])
+    /** A player's buttons: every controller steering that player, combined. */
+    private fun push(p: Int) {
+        var m = 0
+        for (id in (devMasks.keys + devHats.keys + devTrig.keys)) if (existingPortNoClaim(id) == p) m = m or (devMasks[id] ?: 0) or (devHats[id] ?: 0) or (devTrig[id] ?: 0)
+        Native.setButtons(p, m)
+    }
+    private fun existingPortNoClaim(id: Int): Int = ports[id] ?: if (!isPad(id)) 0 else -1
 
-    /** Lets go of everything on every player, sticks included (used when pausing, so nothing is still held or turning on resume). */
-    @Synchronized fun releaseAll() { for (p in 0..3) { masks[p] = 0; hats[p] = 0; trig[p] = 0; trigHeld[p] = 0; Native.setButtons(p, 0); for (a in 0..3) Native.setAxis(p, a, 0) } }
+    /**
+     * Lets go of everything on every player: buttons, sticks, typing keys, and any rewind or fast-forward still held
+     * (pause menu, Home, standby), so nothing is still held or turning when the game carries on.
+     */
+    @Synchronized fun releaseAll() {
+        for (id in speedHeld.keys.toList()) releaseSpeed(id)
+        devMasks.clear(); devHats.clear(); devTrig.clear(); trigHeld.clear()
+        for (p in 0..3) { Native.setButtons(p, 0); for (a in 0..3) Native.setAxis(p, a, 0) }
+        runCatching { Native.releaseKeys() }
+    }
 }

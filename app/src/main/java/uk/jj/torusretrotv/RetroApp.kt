@@ -18,8 +18,8 @@ class RetroApp : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
         Store.init(this)
-        // The game process only needs settings, saves and firmware.
-        if (getProcessName().endsWith(":game")) { BiosFiles.init(this); Saves.init(this); return }
+        // The game process only needs settings, saves, firmware and (to show, never fetch) cover pictures.
+        if (getProcessName().endsWith(":game")) { BiosFiles.init(this); Saves.init(this); Covers.initReadOnly(this); return }
         GameDb.init(this)
         Library.init(this)
         Covers.init(this)
@@ -27,6 +27,16 @@ class RetroApp : Application(), SingletonImageLoader.Factory {
         Saves.init(this)
         Sound.init(this)
         Sources.ensureInbox(this)
+        Sources.sealOldPasswords()
+        // The game (in its own process) says when it's on screen or in the background: the phone link follows it.
+        val f = android.content.IntentFilter().apply { addAction(uk.jj.torusretrotv.emu.GameActivity.ACTION_GAME_SHOWN); addAction(uk.jj.torusretrotv.emu.GameActivity.ACTION_GAME_HIDDEN) }
+        val r = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: android.content.Context, i: android.content.Intent) {
+                if (i.action == uk.jj.torusretrotv.emu.GameActivity.ACTION_GAME_SHOWN) uk.jj.torusretrotv.link.Link.start(c)
+                else if (!MainActivity.visible) uk.jj.torusretrotv.link.Link.stop()
+            }
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(r, f, android.content.Context.RECEIVER_NOT_EXPORTED) else registerReceiver(r, f)
     }
 
     /** Pictures come from the TV's own storage only (covers are downloaded separately), so no network loader. */

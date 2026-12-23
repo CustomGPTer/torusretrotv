@@ -105,13 +105,17 @@ class Http(private val handler: (Request) -> Response, private val sockets: (Req
         error("No free port")
     }
 
-    fun stop() { runCatching { server?.close() }; server = null }
+    /** Open connections (pages, WebSockets), closed with the server so nothing keeps talking after it stops. */
+    private val open = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<Socket, Boolean>())
+
+    fun stop() { runCatching { server?.close() }; server = null; open.toList().forEach { runCatching { it.close() } }; open.clear() }
 
     private fun accept(s: ServerSocket) {
         while (!s.isClosed) {
             val c = runCatching { s.accept() }.getOrNull() ?: break
             if (!local(c.inetAddress)) { runCatching { c.close() }; continue }
-            pool.execute { serve(c) }
+            open += c
+            pool.execute { try { serve(c) } finally { open -= c; runCatching { c.close() } } }
         }
     }
 

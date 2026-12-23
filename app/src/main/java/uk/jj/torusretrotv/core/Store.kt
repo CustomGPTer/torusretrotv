@@ -35,15 +35,35 @@ class JsonStore<T>(private val file: File, private val serializer: KSerializer<T
     /** Writes now (used before the app may be killed). */
     fun flush() = write(_flow.value)
 
-    private fun read(): T? = runCatching { if (file.exists()) json.decodeFromString(serializer, file.readText()) else null }.getOrNull()
+    /** The file, or its backup if the file is missing or unreadable (a write that was cut off). */
+    private fun read(): T? = parse(file) ?: parse(File(file.path + ".bak"))
+    private fun parse(f: File): T? = runCatching { if (f.exists()) json.decodeFromString(serializer, f.readText()) else null }.getOrNull()
 
+    /** True when the last write reached the disk. */
+    @Volatile var lastWriteOk = true; private set
+
+    /**
+     * Writes safely: the new document to a temporary file (synced), the current one kept as .bak, then swapped in.
+     * Whatever fails, the file afterwards is either the old document or the complete new one, and the backup is
+     * there for [read]. One writer at a time.
+     */
     @Synchronized private fun write(v: T) {
-        runCatching {
+        lastWriteOk = runCatching {
             file.parentFile?.mkdirs()
+            val text = json.encodeToString(serializer, v)
             val tmp = File(file.path + ".tmp")
-            tmp.writeText(json.encodeToString(serializer, v))
-            if (!tmp.renameTo(file)) { file.delete(); tmp.renameTo(file) }
-        }
+            java.io.FileOutputStream(tmp).use { o -> o.write(text.toByteArray()); o.fd.sync() }
+            val bak = File(file.path + ".bak")
+            if (file.exists()) {
+                bak.delete()
+                check(file.renameTo(bak)) { "couldn't keep the backup" }
+            }
+            if (!tmp.renameTo(file)) {
+                // Put the previous document back; the new one is lost but nothing that was saved is.
+                bak.renameTo(file); tmp.delete()
+                error("couldn't replace ${file.name}")
+            }
+        }.onFailure { android.util.Log.w("JsonStore", "write ${file.name}: ${it.message}") }.isSuccess
     }
 
     companion object {
@@ -82,6 +102,8 @@ data class Settings(
     val firstRunDone: Boolean = false,
     /** Controllers (by their Android descriptor) labelled the Nintendo way round: A right, B bottom. */
     val swapFace: List<String> = emptyList(),
+    /** A parent's PIN (stored as a SHA-256 hash): when set, leaving a Kids profile or changing profiles needs it. */
+    val parentPin: String = "",
 )
 
 @Serializable
@@ -95,13 +117,23 @@ data class Profile(
     val playSeconds: Map<String, Long> = emptyMap(),
     val lastPlayed: Map<String, Long> = emptyMap(),
     val collections: List<UserCollection> = emptyList(),
+    /** Kids profiles: games whose age rating isn't known are shown only when this is on. */
+    val kidsUnrated: Boolean = false,
+    /** Kids profiles: the highest age rating shown: "E" (everyone), "E10+" or "T" (teen). */
+    val kidsLevel: String = "E10+",
+    /** Kids profiles: games an adult has allowed by hand, whatever their rating. */
+    val approved: List<String> = emptyList(),
 )
 
 @Serializable
 data class UserCollection(val id: String, val name: String, val games: List<String> = emptyList())
 
 @Serializable
-data class Profiles(val list: List<Profile> = listOf(Profile("p1", "Player 1", 0)))
+data class Profiles(
+    val list: List<Profile> = listOf(Profile("p1", "Player 1", 0)),
+    /** Profiles that were removed, kept with their identity so their saves come back if they're restored. */
+    val removed: List<Profile> = emptyList(),
+)
 
 /** The app's saved state: settings and profiles. Library data lives in [uk.jj.torusretrotv.library.Library]. */
 object Store {

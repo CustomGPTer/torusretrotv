@@ -1,5 +1,14 @@
 package uk.jj.torusretrotv.ui
 
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.toggleableState
+
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -110,12 +119,18 @@ fun TvSurface(
     onFocus: ((Boolean) -> Unit)? = null,
     onKey: ((Key) -> Boolean)? = null,
     canFocus: Boolean = true,
+    /** What a screen reader says for it (icon-only buttons need one). */
+    label: String? = null,
+    /** On/off controls: their current state, for screen readers. */
+    toggled: Boolean? = null,
     content: @Composable BoxScope.(focused: Boolean) -> Unit,
 ) {
     val pal = LocalPalette.current
     val light = LocalLightMotion.current
     var focused by remember { mutableStateOf(false) }
     var longFired by remember { mutableStateOf(false) }
+    /** OK only counts when this control saw it go down: a release left over from another screen does nothing. */
+    var pressed by remember { mutableStateOf(false) }
     val s by animateFloatAsState(if (focused) scale else 1f, if (light) tween(90) else spring(dampingRatio = 0.6f, stiffness = 420f), label = "scale")
     val sheenPos = remember { Animatable(-1f) }
     val g = glowColor ?: pal.glow
@@ -128,6 +143,7 @@ fun TvSurface(
             .onFocusChanged {
                 if (focused != it.isFocused) {
                     focused = it.isFocused
+                    if (!it.isFocused) { pressed = false; longFired = false }
                     if (it.isFocused && sound) Sound.play(Sound.Fx.MOVE)
                     onFocus?.invoke(it.isFocused)
                 }
@@ -137,9 +153,12 @@ fun TvSurface(
                 when (e.key) {
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.ButtonA -> {
                         if (e.type == KeyEventType.KeyDown) {
-                            if (e.nativeKeyEvent.repeatCount > 0 && onLong != null && !longFired) { longFired = true; onLong() }
+                            if (e.nativeKeyEvent.repeatCount == 0) { pressed = true; longFired = false }
+                            else if (pressed && onLong != null && !longFired) { longFired = true; onLong() }
                         } else if (e.type == KeyEventType.KeyUp) {
-                            if (!longFired) { if (sound) Sound.play(Sound.Fx.SELECT); onClick() }
+                            val mine = pressed && !e.nativeKeyEvent.isCanceled
+                            pressed = false
+                            if (mine && !longFired) { if (sound) Sound.play(Sound.Fx.SELECT); onClick() }
                             longFired = false
                         }
                         true
@@ -149,6 +168,13 @@ fun TvSurface(
                 }
             }
             .focusProperties { this.canFocus = canFocus }
+            .semantics(mergeDescendants = true) {
+                role = if (toggled != null) Role.Switch else Role.Button
+                if (label != null) contentDescription = label
+                if (toggled != null) { toggleableState = androidx.compose.ui.state.ToggleableState(toggled); stateDescription = if (toggled) "On" else "Off" }
+                onClick(label = label) { onClick(); true }
+                if (onLong != null) onLongClick(label = "Options") { onLong(); true }
+            }
             .focusable()
             .pointerInput(onClick, onLong) { detectTapGestures(onTap = { onClick() }, onLongPress = { onLong?.invoke() }) }
             .graphicsLayer { scaleX = s; scaleY = s }
@@ -181,7 +207,7 @@ fun PillButton(
     enabled: Boolean = true,
 ) {
     val pal = LocalPalette.current
-    TvSurface(onClick = { if (enabled) onClick() }, modifier = modifier.height(52.dp), shape = RoundedCornerShape(26.dp), scale = 1.06f,
+    TvSurface(onClick = { if (enabled) onClick() }, modifier = modifier.height(52.dp), shape = RoundedCornerShape(26.dp), scale = 1.06f, label = text,
         color = if (primary) Color.White.copy(alpha = 0.95f) else Color.White.copy(alpha = 0.12f),
         focusColor = if (primary) Color.White else Color.White.copy(alpha = 0.95f), requester = requester, onFocus = onFocus, glowColor = Color.White.copy(alpha = 0.5f)) { f ->
         val fg = if (primary || f) Color(0xFF0A0C14) else pal.text.copy(alpha = if (enabled) 1f else 0.4f)
@@ -194,10 +220,10 @@ fun PillButton(
 
 /** A round icon-only button. */
 @Composable
-fun RoundButton(icon: ImageVector, onClick: () -> Unit, modifier: Modifier = Modifier, active: Boolean = false, requester: FocusRequester? = null, size: Dp = 52.dp) {
+fun RoundButton(icon: ImageVector, onClick: () -> Unit, modifier: Modifier = Modifier, active: Boolean = false, requester: FocusRequester? = null, size: Dp = 52.dp, label: String? = null) {
     val pal = LocalPalette.current
     TvSurface(onClick, modifier.size(size), shape = CircleShape, scale = 1.1f, color = Color.White.copy(alpha = 0.12f), focusColor = Color.White,
-        requester = requester, glowColor = Color.White.copy(alpha = 0.5f)) { f ->
+        requester = requester, glowColor = Color.White.copy(alpha = 0.5f), label = label) { f ->
         Icon(icon, null, tint = if (f) Color(0xFF0A0C14) else if (active) pal.accent2 else pal.text, modifier = Modifier.align(Alignment.Center).size(size * 0.46f))
     }
 }
@@ -235,7 +261,8 @@ fun OptionRow(
     val pal = LocalPalette.current
     val h = when { compact && subtitle.isBlank() -> 50.dp; compact -> 62.dp; subtitle.isBlank() -> 64.dp; else -> 78.dp }
     TvSurface(onClick, modifier.fillMaxWidth().height(h), shape = RoundedCornerShape(if (compact) 12.dp else 14.dp), scale = 1.02f,
-        color = pal.card, focusColor = pal.cardTop, requester = requester, glow = false) { f ->
+        color = pal.card, focusColor = pal.cardTop, requester = requester, glow = false,
+        label = listOf(title, value, subtitle).filter { it.isNotBlank() }.joinToString(". "), toggled = toggle) { f ->
         Row(Modifier.fillMaxSize().padding(horizontal = 22.dp), verticalAlignment = Alignment.CenterVertically) {
             if (icon != null) { Icon(icon, null, tint = if (f) pal.accent else pal.muted, modifier = Modifier.size(if (compact) 22.dp else 26.dp)); Spacer(Modifier.width(if (compact) 14.dp else 16.dp)) }
             Column(Modifier.weight(1f)) {
@@ -289,5 +316,6 @@ object Fmt {
         b < 1024L * 1024 * 1024 -> "%.1f MB".format(b / 1048576.0)
         else -> "%.2f GB".format(b / 1073741824.0)
     }
-    fun players(n: Int) = when { n <= 0 -> ""; n == 1 -> "1 player"; else -> "1–$n players" }
+    /** Players, capped at what the system can plug in (a handheld's link-cable count isn't players on one TV). */
+    fun players(n: Int, ports: Int? = null): String { val m = if (ports != null && ports > 0) minOf(n, ports) else n; return when { m <= 0 -> ""; m == 1 -> "1 player"; else -> "1–$m players" } }
 }

@@ -39,8 +39,10 @@ object Nav {
     val stack = mutableStateListOf<Route>()
     val current: Route get() = stack.lastOrNull() ?: tab.route
 
-    fun go(r: Route) { stack.add(r) }
-    fun switch(t: Tab) { stack.clear(); tab = t }
+    /** Places a Kids profile can't go: settings, adding games and folders, phone setup, controller settings. */
+    fun restricted(r: Route) = r is Route.Settings || r is Route.AddGames || r is Route.AddNetwork || r is Route.Phone || r is Route.Controllers || r is Route.Licences || r is Route.Unsorted
+    fun go(r: Route) { if (uk.jj.torusretrotv.core.Store.profile.kids && restricted(r)) return; stack.add(r) }
+    fun switch(t: Tab) { stack.clear(); tab = if (uk.jj.torusretrotv.core.Store.profile.kids && restricted(t.route)) Tab.HOME else t }
     fun back(): Boolean {
         if (stack.isNotEmpty()) { stack.removeAt(stack.lastIndex); Sound.play(Sound.Fx.BACK); return true }
         if (tab != Tab.HOME) { tab = Tab.HOME; Sound.play(Sound.Fx.BACK); return true }

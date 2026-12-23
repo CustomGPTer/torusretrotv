@@ -42,9 +42,24 @@ object Smb {
         return "smb://" + parts.joinToString("/")
     }
 
-    /** User name and password for a location; the main app reads them from the library, the game screen from its start-up details. */
+    /** True when [a] is the folder [root] or inside it (same computer and share, whole folder names only). */
+    fun within(a: Address, root: Address): Boolean {
+        if (!a.host.equals(root.host, true) || !a.share.equals(root.share, true)) return false
+        if (root.path.isEmpty()) return true
+        val p = a.path.lowercase(); val r = root.path.lowercase().trimEnd('/')
+        return p == r || p.startsWith("$r/")
+    }
+
+    /**
+     * User name and password for a location; the main app reads them from the library (the most specific folder
+     * that contains it wins, so a parent and a child folder with different logins each get their own), the game
+     * screen from its start-up details.
+     */
     var credentials: (String) -> Pair<String, String>? = { loc -> runCatching {
-        Library.data.value.sources.firstOrNull { it.kind == SourceKind.NETWORK && loc.startsWith(it.location.trimEnd('/')) }
+        val a = parse(loc) ?: return@runCatching null
+        Library.data.value.sources.filter { it.kind == SourceKind.NETWORK }
+            .mapNotNull { s -> parse(s.location)?.takeIf { within(a, it) }?.let { s to it } }
+            .maxByOrNull { it.second.path.length }?.first
             ?.let { it.user to uk.jj.torusretrotv.core.Secret.open(it.secret) }
     }.getOrNull() }
 
@@ -131,6 +146,11 @@ object Smb {
         retry(a) { it.openFile(a.win, EnumSet.of(AccessMask.GENERIC_READ), null, SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OPEN, null) }
 
     fun size(a: Address): Long = runCatching { retry(a) { it.getFileInformation(a.win).standardInformation.endOfFile } }.getOrDefault(-1)
+
+    /** A file's size and last-changed time, or null if it isn't there (or can't be reached). */
+    fun info(a: Address): Pair<Long, Long>? = runCatching {
+        retry(a) { val i = it.getFileInformation(a.win); i.standardInformation.endOfFile to i.basicInformation.changeTime.toEpochMillis() }
+    }.getOrNull()
 
     /** A stream of the whole file; closing it closes the file on the server. */
     fun stream(a: Address): InputStream {

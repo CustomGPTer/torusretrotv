@@ -22,6 +22,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ChildCare
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -33,6 +34,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,13 +65,43 @@ import uk.jj.torusretrotv.ui.theme.Outfit
 
 /** What OK and the hero buttons do with a game. */
 object Actions {
-    fun play(g: Game, slot: Int = 0, fresh: Boolean = false) {
-        if (!Library.isOnline(g)) { Toast.show("Plug the USB drive back in to play ${g.title}."); return }
+    /**
+     * Starts a game. One decision for every way in (game page, Continue, phone): the resume point is used when resume
+     * is Automatic and it's current, or when the player chose Resume ([chosen]); never when it's Off or [fresh].
+     */
+    fun play(g: Game, slot: Int = 0, fresh: Boolean = false, chosen: Boolean = false) {
+        if (!Library.allowed(g)) { Toast.show("That game isn't available on this profile."); return }
+        if (!Library.isOnline(g)) { Toast.show(offlineAdvice(g)); return }
         if (g.system == Scanner.UNSORTED) { Nav.go(Route.Game(g.id)); return }
+        missingFirmware(g)?.let { Toast.show(it); return }
         uk.jj.torusretrotv.core.Sound.play(uk.jj.torusretrotv.core.Sound.Fx.LAUNCH)
-        uk.jj.torusretrotv.MainActivity.current?.launchGame(g, slot, fresh)
+        uk.jj.torusretrotv.MainActivity.current?.launchGame(g, slot, resume = useResume(g, slot, fresh, chosen))
     }
-    fun resumeOrOpen(g: Game) = if (Saves.hasResume(g)) play(g) else Nav.go(Route.Game(g.id))
+
+    fun useResume(g: Game, slot: Int = 0, fresh: Boolean = false, chosen: Boolean = false): Boolean {
+        val mode = Store.settings.value.resume
+        if (fresh || slot > 0 || mode == uk.jj.torusretrotv.core.ResumeMode.OFF || !Saves.hasResume(g)) return false
+        return chosen || (mode == uk.jj.torusretrotv.core.ResumeMode.AUTO && Saves.freshResume(g))
+    }
+
+    /** Continue playing: straight back in when resume is Automatic; otherwise the game page, where Resume or Start again is chosen. */
+    fun resumeOrOpen(g: Game) = if (Store.settings.value.resume == uk.jj.torusretrotv.core.ResumeMode.AUTO && Saves.freshResume(g)) play(g) else Nav.go(Route.Game(g.id))
+
+    /** What to do when a game's source can't be reached, by the kind of source it is. */
+    fun offlineAdvice(g: Game): String = when (Library.data.value.sources.firstOrNull { it.id == g.source }?.kind) {
+        uk.jj.torusretrotv.library.SourceKind.NETWORK -> "The network folder for ${g.title} can't be reached. Check the computer or NAS is on, then try again."
+        uk.jj.torusretrotv.library.SourceKind.FOLDER -> "The folder for ${g.title} can't be opened. Add it again under Add games to renew access."
+        else -> "Plug the USB drive back in to play ${g.title}."
+    }
+
+    /** A disk format that needs firmware the TV hasn't got yet: what to do, before the engine fails without saying why. */
+    fun missingFirmware(g: Game): String? {
+        val ext = g.fileName.substringAfterLast('.', "").lowercase()
+        val need = when { g.system == "nes" && ext == "fds" -> "disksys.rom"; g.system == "n64" && ext == "ndd" -> "IPL.n64"; else -> return null }
+        val sys = g.gameSystem ?: return null
+        val st = uk.jj.torusretrotv.library.BiosFiles.status(sys).firstOrNull { it.bios.file == need } ?: return null
+        return if (st.present) null else "This disk game needs the ${st.bios.label.substringBefore(" (")} file ($need). Put it on your USB drive and look for new games, then try again."
+    }
     fun toggleFav(g: Game) {
         val had = g.id in Store.profile.favourites
         Store.toggleFavourite(g.id)
@@ -82,12 +116,15 @@ fun GameScreen(id: String, entry: FocusRequester) {
     val lib by Library.data.collectAsState()
     val profiles by Store.profiles.flow.collectAsState()
     val settings by Store.settings.flow.collectAsState()
-    val g = remember(lib, id) { Library.game(id) } ?: run { EmptyState("Game not found", "It may have been removed from the library."); return }
-    if (g.system == Scanner.UNSORTED) { ChooseSystem(g, entry); return }
+    // Only games this profile may see open here, however they were reached (history, favourites, a phone).
+    val g = remember(lib, id, profiles) { Library.visibleGame(id) } ?: run { EmptyState("Game not found", "It may have been removed from the library, or isn't available on this profile."); return }
+    var choosing by remember(id) { mutableStateOf(false) }
+    BackHandler(enabled = choosing) { choosing = false }
+    if (g.system == Scanner.UNSORTED || choosing) { ChooseSystem(g, entry, change = g.system != Scanner.UNSORTED) { choosing = false }; return }
     val sys = g.gameSystem!!
-    val versions = remember(lib, settings.region) { Library.titles(lib.games.filter { it.group == g.group }, settings.region).firstOrNull()?.versions ?: listOf(g) }
+    val versions = remember(lib, settings.region, profiles) { Library.titles(Library.visible(lib.games.filter { it.group == g.group }), settings.region).firstOrNull()?.versions ?: listOf(g) }
     val fav = remember(profiles, id) { id in Store.profile.favourites }
-    val hasResume = remember(id, profiles) { Saves.hasResume(g) }
+    val hasResume = remember(id, profiles, settings.resume) { settings.resume != uk.jj.torusretrotv.core.ResumeMode.OFF && Saves.hasResume(g) }
     val v by Covers.version.collectAsState()
     val box = remember(g.id, v) { Covers.local(g, Covers.Kind.BOX) }
     LaunchedEffect(g.id) { Covers.fetch(listOf(g), listOf(Covers.Kind.BOX, Covers.Kind.SNAP, Covers.Kind.TITLE)); runCatching { entry.requestFocus() } }
@@ -105,17 +142,28 @@ fun GameScreen(id: String, entry: FocusRequester) {
                 Text(g.title, style = MaterialTheme.typography.displayLarge, color = pal.text, maxLines = 3, overflow = TextOverflow.Ellipsis, lineHeight = 66.sp)
                 Spacer(Modifier.height(14.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(g.year, g.genre, Fmt.players(g.players), g.region).filter { it.isNotBlank() }.forEach { Tag(it, fg = pal.text) }
+                    listOf(g.year, g.genre, Fmt.players(g.players, g.gameSystem?.maxPlayers), g.region).filter { it.isNotBlank() }.forEach { Tag(it, fg = pal.text) }
                     if (!g.known) Tag("Not in the catalogue", bg = pal.warn.copy(alpha = 0.25f), fg = pal.warn)
                 }
                 Spacer(Modifier.height(26.dp))
-                Row(Modifier.focusRestorer().focusGroup(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    if (hasResume && settings.resume != uk.jj.torusretrotv.core.ResumeMode.OFF) {
-                        PillButton("Resume", Icons.Rounded.PlayArrow, { Actions.play(g) }, primary = true, requester = entry)
+                // Wraps onto a second line on narrow screens or with large text, rather than clipping a button.
+                androidx.compose.foundation.layout.FlowRow(Modifier.focusRestorer().focusGroup(), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    if (hasResume) {
+                        PillButton("Resume", Icons.Rounded.PlayArrow, { Actions.play(g, chosen = true) }, primary = true, requester = entry)
                         PillButton("Start again", Icons.Rounded.Replay, { Actions.play(g, fresh = true) })
                     } else PillButton("Play", Icons.Rounded.PlayArrow, { Actions.play(g, fresh = true) }, primary = true, requester = entry)
-                    RoundButton(if (fav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, { Actions.toggleFav(g) }, active = fav)
-                    RoundButton(Icons.Rounded.Tune, { Toast.show("Picture, controls and engine settings open from the in-game menu.") })
+                    RoundButton(if (fav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, { Actions.toggleFav(g) }, active = fav,
+                        label = if (fav) "Remove from favourites" else "Add to favourites")
+                    // Game options: the wrong system can be put right here, for any game.
+                    RoundButton(Icons.Rounded.Tune, { choosing = true }, label = "Change which system this game is for")
+                    // A grown-up can let one game through on Kids profiles whatever its rating.
+                    if (!Store.profile.kids && Store.profiles.value.list.any { it.kids }) {
+                        val allowed = Store.profiles.value.list.filter { it.kids }.all { g.id in it.approved }
+                        RoundButton(Icons.Rounded.ChildCare, {
+                            Store.profiles.update { ps -> ps.copy(list = ps.list.map { p -> if (!p.kids) p else p.copy(approved = if (allowed) p.approved - g.id else (p.approved + g.id).distinct()) }) }
+                            Toast.show(if (allowed) "${g.title} is no longer allowed on Kids profiles" else "${g.title} is allowed on Kids profiles")
+                        }, active = allowed, label = if (allowed) "Stop allowing on Kids profiles" else "Allow on Kids profiles")
+                    }
                 }
                 Spacer(Modifier.height(30.dp))
                 Details(g)
@@ -191,7 +239,7 @@ private fun SlotTile(g: Game, n: Int, at: Long) {
 
 /** For a game the scanner couldn't place: the player picks the system once. */
 @Composable
-private fun ChooseSystem(g: Game, entry: FocusRequester) {
+private fun ChooseSystem(g: Game, entry: FocusRequester, change: Boolean = false, done: () -> Unit = {}) {
     val pal = LocalPalette.current
     LaunchedEffect(g.id) { runCatching { entry.requestFocus() } }
     Column(Modifier.fillMaxSize().background(pal.bg).padding(start = RailWidth + 52.dp, top = 52.dp, end = 52.dp)) {
@@ -199,12 +247,13 @@ private fun ChooseSystem(g: Game, entry: FocusRequester) {
         Spacer(Modifier.height(8.dp))
         Text(g.fileName, style = MaterialTheme.typography.headlineLarge, color = pal.text, maxLines = 2)
         Spacer(Modifier.height(8.dp))
-        Text("The file type didn't say, so pick the system once and the game moves to its row. You can change it later from here.",
+        Text(if (change) "If this game went to the wrong system, pick the right one. Its saves, favourites and history move with it. Back keeps it where it is."
+            else "The file type didn't say, so pick the system once and the game moves to its row. You can change it later from the game's page.",
             style = MaterialTheme.typography.bodyLarge, color = pal.muted, modifier = Modifier.width(820.dp))
         Spacer(Modifier.height(30.dp))
         LazyRow(horizontalArrangement = Arrangement.spacedBy(18.dp), contentPadding = PaddingValues(end = 60.dp)) {
             items(Systems.all, key = { it.id }) { s ->
-                SystemCard(s.id, 0, { Library.setSystem(g.id, s.id); Toast.show("Moved to ${s.name}"); Nav.back() },
+                SystemCard(s.id, 0, { val nid = Library.setSystem(g.id, s.id); Toast.show("Moved to ${s.name}"); if (change && nid != null) { done(); Nav.replace(Route.Game(nid)) } else Nav.back() },
                     requester = if (s == Systems.all.first()) entry else null)
             }
         }

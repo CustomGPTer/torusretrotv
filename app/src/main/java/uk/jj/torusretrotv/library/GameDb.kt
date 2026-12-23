@@ -21,14 +21,14 @@ data class DbEntry(
  * games needs no internet. Each system's list is read the first time it's needed.
  */
 object GameDb {
-    private class Table(val byCrc: Map<String, DbEntry>, val bySerial: Map<String, DbEntry>, val byName: Map<String, DbEntry>)
+    private class Table(val byCrc: Map<String, DbEntry>, val bySerial: Map<String, DbEntry>, val byName: Map<String, List<DbEntry>>)
     private val tables = HashMap<String, Table>()
     private lateinit var app: Context
 
     fun init(c: Context) { app = c.applicationContext }
 
     @Synchronized private fun table(system: String): Table = tables.getOrPut(system) {
-        val crc = HashMap<String, DbEntry>(); val ser = HashMap<String, DbEntry>(); val name = HashMap<String, DbEntry>()
+        val crc = HashMap<String, DbEntry>(); val ser = HashMap<String, DbEntry>(); val name = HashMap<String, MutableList<DbEntry>>()
         runCatching {
             GZIPInputStream(app.assets.open("gamedb/$system.db")).bufferedReader().useLines { lines ->
                 lines.forEach { line ->
@@ -37,7 +37,7 @@ object GameDb {
                     val e = DbEntry(f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7].toIntOrNull() ?: 0, f[8])
                     if (e.crc.isNotEmpty()) crc.putIfAbsent(e.crc, e)
                     if (e.serial.isNotEmpty()) ser.putIfAbsent(normSerial(e.serial), e)
-                    name.putIfAbsent(Titles.key(e.fullName), e)
+                    name.getOrPut(Titles.key(e.fullName)) { ArrayList(2) }.add(e)
                 }
             }
         }
@@ -46,7 +46,31 @@ object GameDb {
 
     fun byCrc(system: String, crc: String): DbEntry? = table(system).byCrc[crc.uppercase()]
     fun bySerial(system: String, serial: String): DbEntry? = table(system).bySerial[normSerial(serial)]
-    fun byName(system: String, fileName: String): DbEntry? = table(system).byName[Titles.key(fileName)]
+    /**
+     * By name, when there's no CRC or serial to go on. Several catalogue entries can share a name (regions, editions,
+     * revisions), so the one whose full name matches best is chosen: the exact name, else the same region and tags as
+     * the file. Null if nothing fits well enough to say.
+     */
+    fun byName(system: String, fileName: String): DbEntry? {
+        val list = table(system).byName[Titles.key(fileName)] ?: return null
+        if (list.size == 1) return list.first()
+        val stem = Titles.stripExt(fileName.substringAfterLast('/'))
+        list.firstOrNull { it.fullName.equals(stem, true) }?.let { return it }
+        val region = Titles.region(stem)
+        val tags = Titles.tags(stem)
+        val scored = list.map { e ->
+            var sc = 0
+            val er = Titles.region(e.fullName)
+            if (region.isNotEmpty() && er == region) sc += 10 else if (region.isNotEmpty() && er.isNotEmpty() && er != region) sc -= 10
+            val et = Titles.tags(e.fullName)
+            sc += (tags intersect et).size * 2 - (et - tags).size
+            e to sc
+        }.sortedByDescending { it.second }
+        val best = scored.first()
+        // No region in the file name and nothing else to tell them apart: don't pretend to know which edition it is.
+        if (region.isEmpty() && scored.size > 1 && scored[1].second == best.second && Titles.region(best.first.fullName) != Titles.region(scored[1].first.fullName)) return null
+        return best.first
+    }
 
     /** Which systems list this CRC (used when the file type alone can't tell). */
     fun systemsWithCrc(crc: String, among: List<String>): List<String> = among.filter { byCrc(it, crc) != null }
@@ -75,6 +99,9 @@ object Titles {
 
     /** A loose key for matching names: lower case, letters and digits only. */
     fun key(name: String): String = tags.replace(stripExt(name), "").lowercase().filter { it.isLetterOrDigit() }
+
+    /** The bracketed tags in a name, lower case: "(USA)", "(Rev 1)", "[!]" become usa, rev 1, !. */
+    fun tags(name: String): Set<String> = Regex("[(\\[]([^)\\]]*)[)\\]]").findAll(name).flatMap { it.groupValues[1].split(',') }.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
 
     /** The group a version belongs to, so one game shows once however many regions are on the stick. */
     fun group(name: String): String = key(clean(name))
@@ -108,13 +135,19 @@ object Titles {
         return if (i < 0) order.size else i
     }
 
-    /** Bad dumps, betas, hacks and demos sort after the real thing. */
+    /** Bad dumps, betas, hacks and demos sort after the real thing (lower is better). Revisions aren't counted here. */
     fun qualityRank(name: String): Int {
         val n = name.lowercase()
         var r = 0
         if ("(beta" in n || "(proto" in n || "(demo" in n || "(sample" in n) r += 4
         if ("[b" in n || "(hack" in n || "[h" in n) r += 6
-        if ("(rev" in n) r -= 1
         return r
+    }
+
+    /** Among equally good copies from the preferred region, the latest revision first (lower is better). */
+    fun revisionRank(name: String): Int {
+        val m = Regex("\\(rev\\s*([0-9a-z]+)\\)", RegexOption.IGNORE_CASE).find(name) ?: return 0
+        val v = m.groupValues[1]
+        return -(v.toIntOrNull() ?: (v.lowercase().first() - 'a' + 1)) - 1
     }
 }

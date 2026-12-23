@@ -87,15 +87,22 @@ fun SettingsScreen(entry: FocusRequester) {
             Group("Library")
             OptionRow("Preferred region", s.region.label, { set { it.copy(region = next(s.region, RegionPref.entries.toTypedArray())) } }, icon = Icons.Rounded.Public,
                 subtitle = "Which version shows when you have the same game from more than one country")
-            OptionRow("Download covers", onClick = { set { it.copy(coverDownload = !s.coverDownload) } }, toggle = s.coverDownload, icon = Icons.Rounded.CloudDownload,
-                subtitle = "Fetches each game's cover once from the free libretro library. Only the game's name is sent.")
+            OptionRow("Download covers", onClick = { val on = !s.coverDownload; set { it.copy(coverDownload = on) }; if (!on) Covers.stop() }, toggle = s.coverDownload, icon = Icons.Rounded.CloudDownload,
+                subtitle = "Fetches covers once from the free libretro library. Only a game's catalogue name is sent, never a file name or the game.")
             OptionRow("Clear downloaded covers", Fmt.bytes(coverBytes), { Covers.clear(); Toast.show("Covers cleared") }, icon = Icons.Rounded.Image)
+            if (s.coverDownload) OptionRow("Try missing covers again", "", { Covers.retryMissing(); Sources.scanAll(ctx); Toast.show("Looking for missing covers…") }, icon = Icons.Rounded.Refresh,
+                subtitle = "Covers that weren't found are normally tried again after two weeks")
             OptionRow("Look for new games", "", { Sources.scanAll(ctx); Toast.show("Checking your sources…") }, icon = Icons.Rounded.Refresh)
 
             Group("Playing")
             OptionRow("Resume where you left off", s.resume.label, { set { it.copy(resume = next(s.resume, ResumeMode.entries.toTypedArray())) } }, icon = Icons.Rounded.Replay,
-                subtitle = "Leaving a game saves the moment; Play takes you straight back")
-            OptionRow("Rewind", onClick = { set { it.copy(rewind = !s.rewind) } }, toggle = s.rewind, icon = Icons.Rounded.Replay, subtitle = "Hold the left trigger to wind back (not on N64 and PSP)")
+                subtitle = when (s.resume) {
+                    ResumeMode.AUTO -> "Leaving a game saves the moment; Play takes you straight back"
+                    ResumeMode.ASK -> "Leaving a game saves the moment; the game's page asks whether to resume or start again"
+                    ResumeMode.OFF -> "Games start from the beginning (in-game saves are still kept)"
+                })
+            OptionRow("Rewind", onClick = { set { it.copy(rewind = !s.rewind) } }, toggle = s.rewind, icon = Icons.Rounded.Replay,
+                subtitle = "Hold the left trigger to wind back (NES, Super NES, Mega Drive, Game Boy, Game Boy Advance and Spectrum)")
             OptionRow("Low-latency mode", onClick = { set { it.copy(lowLatency = !s.lowLatency) } }, toggle = s.lowLatency, icon = Icons.Rounded.Gamepad,
                 subtitle = "Cuts input delay on NES, Super NES and Mega Drive")
             for (sys in Systems.all) {
@@ -123,11 +130,16 @@ fun SettingsScreen(entry: FocusRequester) {
             Group("Profiles")
             OptionRow("Who's playing", Store.profile.name, { Nav.go(Route.Profiles) }, icon = Icons.Rounded.People)
             OptionRow("Ask who's playing on start", onClick = { set { it.copy(askProfile = !s.askProfile) } }, toggle = s.askProfile, icon = Icons.Rounded.People)
-            OptionRow("Saved games", Fmt.bytes(saveBytes), { }, icon = Icons.Rounded.Gamepad, subtitle = "Kept for each profile on this TV")
+            if (!Store.profile.kids) OptionRow("Parent PIN", if (s.parentPin.isBlank()) "Not set" else "Set", {
+                if (s.parentPin.isBlank()) Parent.asking = Parent.PinAsk("Choose a four-digit parent PIN") { pin -> set { it.copy(parentPin = Parent.hash(pin)) }; Toast.show("Parent PIN set. Kids profiles now need it to switch profiles."); true }
+                else Parent.asking = Parent.PinAsk("Enter the parent PIN to remove it") { pin -> if (Parent.hash(pin) == s.parentPin) { set { it.copy(parentPin = "") }; Toast.show("Parent PIN removed"); true } else false }
+            }, icon = Icons.Rounded.People, subtitle = "Stops Kids profiles switching to other profiles or changing them")
+            InfoRow("Saved games", Fmt.bytes(saveBytes), "Kept for each profile on this TV. A game's page shows its save slots.")
 
             Group("Updates")
             OptionRow("Check for updates", "", { UpdateFlow.start(ctx) }, icon = Icons.Rounded.SystemUpdate, subtitle = "Version ${BuildConfig.VERSION_NAME}. Checked against the signed list on torusapps.com.")
-            OptionRow("Update automatically", onClick = { set { it.copy(autoUpdate = !s.autoUpdate) } }, toggle = s.autoUpdate, icon = Icons.Rounded.SystemUpdate)
+            OptionRow("Check and download automatically", onClick = { set { it.copy(autoUpdate = !s.autoUpdate) } }, toggle = s.autoUpdate, icon = Icons.Rounded.SystemUpdate,
+                subtitle = "When a new version is ready, a message asks whether to update; choosing Update now installs it")
 
             Group("About")
             OptionRow("Torus Retro TV ${BuildConfig.VERSION_NAME}", "", { open(ctx, TorusLinks.PAGE) }, icon = Icons.Rounded.Info, subtitle = "${TorusLinks.DEVELOPER} · torusapps.com")
@@ -144,6 +156,19 @@ private fun lookLabel(l: Look) = when (l) { Look.CRT -> "TV scanlines"; Look.LCD
 private fun open(c: android.content.Context, url: String) {
     runCatching { c.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
         .onFailure { Toast.show("Open $url on your phone or computer.") }
+}
+
+/** A line of information (not something to press), so the remote doesn't stop on it. */
+@Composable
+private fun InfoRow(title: String, value: String, subtitle: String) {
+    val pal = LocalPalette.current
+    androidx.compose.foundation.layout.Row(Modifier.padding(horizontal = 22.dp, vertical = 10.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleLarge, color = pal.text)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = pal.muted)
+        }
+        Text(value, style = MaterialTheme.typography.titleMedium, color = pal.muted)
+    }
 }
 
 @Composable

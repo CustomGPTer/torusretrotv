@@ -232,8 +232,7 @@ nav.tabs button.on .pill { background: rgba(110,139,255,.22); color: var(--accen
       <input class="field" id="np" placeholder="\\192.168.1.20\Games" autocomplete="off" autocapitalize="off" spellcheck="false">
       <label class="l" for="nu">User name</label>
       <input class="field" id="nu" placeholder="Leave empty for guest" autocomplete="username" autocapitalize="off" spellcheck="false">
-      <label class="l" for="nw">Password</label>
-      <input class="field" id="nw" type="password" autocomplete="current-password">
+      <p class="lead" style="margin:14px 0 0">If the folder needs a password, add it on the TV instead (Add games › Network folder), so it never travels over the network.</p>
       <div style="margin-top:18px"><button class="btn primary wide" id="netGo" type="submit">Add folder</button></div>
       <div class="msg" id="netMsg"></div>
     </form>
@@ -271,6 +270,15 @@ nav.tabs button.on .pill { background: rgba(110,139,255,.22); color: var(--accen
 const K = "__TOKEN__";
 const $ = id => document.getElementById(id);
 const api = (p, o = {}) => fetch(p + (p.includes("?") ? "&" : "?") + "k=" + K, o);
+/* Reads a JSON reply; a refused or broken reply comes back as { ok:false, message } so nothing claims success that didn't happen. */
+async function call(p, o = {}) {
+  try {
+    const r = await api(p, o); let j = null; try { j = await r.json(); } catch (_) {}
+    if (r.status === 403) return { ok: false, message: "This link has expired. Scan the code on the TV again." };
+    if (!r.ok && !(j && j.message)) return { ok: false, message: "The TV said no (" + r.status + ")." };
+    return j || { ok: r.ok };
+  } catch (_) { return { ok: false, message: "Lost connection to the TV." }; }
+}
 let info = {}, games = [], filter = "all";
 
 function toast(t) { const e = $("toast"); e.textContent = t; e.classList.add("on"); clearTimeout(e._t); e._t = setTimeout(() => e.classList.remove("on"), 2600); }
@@ -293,7 +301,7 @@ function connect() {
   ws = new WebSocket("ws://" + location.host + "/ws?k=" + K);
   ws.onopen = () => { wsOk = true; $("dot").classList.add("on"); };
   ws.onclose = () => { wsOk = false; $("dot").classList.remove("on"); setTimeout(connect, 1500); };
-  ws.onmessage = e => { if (e.data[0] === "s") status(JSON.parse(e.data.slice(1))); };
+  ws.onmessage = e => { if (e.data[0] === "s") status(JSON.parse(e.data.slice(1))); else if (e.data === "x") { ws.onclose = null; ws.close(); $("dot").classList.remove("on"); toast("The TV has a new code. Scan it again to reconnect."); } };
 }
 function status(i) {
   info = i;
@@ -320,20 +328,21 @@ connect();
 })();
 document.querySelectorAll("[data-key]").forEach(b => b.onclick = () => key(b.dataset.key));
 $("typer").onsubmit = async e => { e.preventDefault(); const t = $("typeText").value.trim(); if (!t) return;
-  await api("/api/type", { method: "POST", body: t }); $("typeText").value = ""; $("typeText").blur(); toast("Searching on the TV"); };
+  const r = await call("/api/type", { method: "POST", body: t });
+  if (r.ok) { $("typeText").value = ""; $("typeText").blur(); toast("Searching on the TV"); } else toast(r.message || "That didn't reach the TV"); };
 
 /* ---------- games ---------- */
 const SYS = [["all", "All"], ["fav", "Favourites"], ["nes", "NES"], ["snes", "SNES"], ["md", "Mega Drive"], ["gb", "Game Boy"], ["gbc", "GBC"], ["gba", "GBA"], ["n64", "N64"], ["ps1", "PlayStation"], ["psp", "PSP"], ["zx", "Spectrum"], ["amiga", "Amiga"]];
 $("chips").innerHTML = SYS.map(([id, n]) => `<button class="chip${id === "all" ? " on" : ""}" data-s="${id}">${n}</button>`).join("");
 $("chips").onclick = e => { const c = e.target.closest(".chip"); if (!c) return; filter = c.dataset.s;
-  document.querySelectorAll(".chip").forEach(x => x.classList.toggle("on", x === c)); draw(); };
+  document.querySelectorAll(".chip").forEach(x => x.classList.toggle("on", x === c)); loadGames(); };
 let qT; $("q").oninput = () => { clearTimeout(qT); qT = setTimeout(loadGames, 220); };
 async function loadGames() {
-  try { games = await (await api("/api/games?q=" + encodeURIComponent($("q").value))).json(); } catch (_) { games = []; }
+  try { games = await (await api("/api/games?filter=" + encodeURIComponent(filter) + "&q=" + encodeURIComponent($("q").value))).json(); } catch (_) { games = []; }
   draw();
 }
 function draw() {
-  const list = games.filter(g => filter === "all" || (filter === "fav" ? g.fav : g.system === filter));
+  const list = games;
   $("grid").innerHTML = list.map(g => `<button class="tile${g.online ? "" : " off"}" data-id="${g.id}">
     ${g.cover ? `<img loading="lazy" src="/cover/${g.id}?k=${K}" alt="">` : ""}<div class="shade"></div>
     <span class="ss">${esc(g.short)}</span>${g.fav ? '<span class="fav">♥</span>' : ""}<span class="tt">${esc(g.title)}</span></button>`).join("");
@@ -351,9 +360,11 @@ function openSheet() {
 }
 const closeSheet = () => { $("scrim").classList.remove("on"); $("sheet").classList.remove("on"); };
 $("scrim").onclick = closeSheet;
-$("shPlay").onclick = async () => { const r = await (await api("/api/play?id=" + sel.id, { method: "POST" })).json();
-  closeSheet(); if (r.ok) { toast("Starting " + sel.title); setTimeout(() => $("tabs").children[0].click(), 400); } else toast(r.message || "Couldn't start it"); };
-$("shFav").onclick = async () => { await api("/api/fav?id=" + sel.id, { method: "POST" }); sel.fav = !sel.fav; draw(); closeSheet(); toast(sel.fav ? "Added to favourites" : "Removed from favourites"); };
+$("shPlay").onclick = async () => { const r = await call("/api/play?id=" + encodeURIComponent(sel.id), { method: "POST" });
+  closeSheet(); if (r.ok) { toast(r.message || ("Starting " + sel.title)); setTimeout(() => $("tabs").children[0].click(), 400); } else toast(r.message || "Couldn't start it"); };
+$("shFav").onclick = async () => { const r = await call("/api/fav?id=" + encodeURIComponent(sel.id), { method: "POST" }); closeSheet();
+  if (!r.ok) { toast(r.message || "That didn't reach the TV"); return; }
+  sel.fav = r.fav; if (filter === "fav") loadGames(); else draw(); toast(sel.fav ? "Added to favourites" : "Removed from favourites"); };
 
 /* ---------- send ---------- */
 const size = n => n > 1e9 ? (n / 1e9).toFixed(1) + " GB" : n > 1e6 ? (n / 1e6).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1e3)) + " KB";
@@ -373,11 +384,17 @@ function add(fs) {
 }
 function next() {
   if (sending || !queue.length) return;
-  sending = true; const { f, el } = queue.shift(); const st = el.querySelector(".n span:last-child"), bar = el.querySelector("i");
+  sending = true; const job = queue.shift(); const { f, el } = job; const st = el.querySelector(".n span:last-child"), bar = el.querySelector("i");
+  if (!f.size) { el.classList.add("fail"); st.textContent = "Empty file"; sending = false; next(); return; }
   const x = new XMLHttpRequest();
-  x.open("POST", "/api/upload?k=" + K + "&name=" + encodeURIComponent(f.name));
+  x.open("POST", "/api/upload?k=" + K + "&name=" + encodeURIComponent(f.name) + (job.replace ? "&replace=1" : ""));
   x.upload.onprogress = e => { if (e.lengthComputable) { bar.style.width = (e.loaded / e.total * 100) + "%"; st.textContent = Math.floor(e.loaded / e.total * 100) + "% of " + size(f.size); } };
   x.onload = () => { let r = {}; try { r = JSON.parse(x.responseText); } catch (_) {}
+    if (r.exists && !job.replace) { sending = false;
+      if (confirm(f.name + " is already on the TV. Replace it?")) { job.replace = true; queue.unshift(job); st.textContent = "Waiting"; }
+      else { el.classList.add("fail"); st.textContent = "Kept the TV's copy"; }
+      next(); return; }
+    if (x.status === 403) r = { ok: false, message: "This link has expired. Scan the code on the TV again." };
     if (r.ok) { el.classList.add("done"); bar.style.width = "100%"; st.textContent = "On the TV"; buzz(20); } else { el.classList.add("fail"); st.textContent = "Not sent"; toast(r.message || "That file didn't send"); }
     sending = false; loadSent(); next(); };
   x.onerror = () => { el.classList.add("fail"); st.textContent = "Lost connection"; sending = false; next(); };
@@ -391,15 +408,15 @@ async function loadSent() {
 }
 $("sent").onclick = async e => { const b = e.target.closest("[data-del]"); if (!b) return;
   if (!confirm("Delete " + b.dataset.del + " from the TV?")) return;
-  await api("/api/sent/delete?name=" + encodeURIComponent(b.dataset.del), { method: "POST" }); loadSent(); };
+  const r = await call("/api/sent/delete?name=" + encodeURIComponent(b.dataset.del), { method: "POST" }); if (!r.ok) toast(r.message || "Couldn't delete it"); loadSent(); };
 
 /* ---------- network ---------- */
 $("net").onsubmit = async e => {
   e.preventDefault(); const m = $("netMsg"); m.className = "msg"; m.textContent = "Checking…"; $("netGo").disabled = true;
   try {
-    const r = await (await api("/api/network", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path: $("np").value, user: $("nu").value, pass: $("nw").value }) })).json();
-    if (r.ok) { m.className = "msg good"; m.textContent = "Added. The TV is looking for games now."; $("nw").value = ""; loadSources(); }
+    const r = await call("/api/network", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: $("np").value, user: $("nu").value }) });
+    if (r.ok) { m.className = "msg good"; m.textContent = "Added. The TV is looking for games now."; loadSources(); }
     else { m.className = "msg bad"; m.textContent = r.message || "That didn't work."; }
   } catch (_) { m.className = "msg bad"; m.textContent = "Lost connection to the TV."; }
   $("netGo").disabled = false;
@@ -413,79 +430,130 @@ async function loadSources() {
 
 /* ---------- controller ---------- */
 const B = { B: 0, Y: 1, SELECT: 2, START: 3, UP: 4, DOWN: 5, LEFT: 6, RIGHT: 7, A: 8, X: 9, L: 10, R: 11, L2: 12, R2: 13 };
-/* Face buttons per system: label and the button the engine expects, set out like the real pad. */
+const REWIND = ["nes", "snes", "md", "gb", "gbc", "gba", "zx"];
+/* Face buttons per system: label and the button the engine expects, set out like the real pad.
+   cpad: N64 C buttons (sent as the right stick). rstick: a second stick (PlayStation). */
 const LAYOUT = {
   nes: { face: [["B", B.B, 0, 1], ["A", B.A, 1, 0]], sh: [] },
   gb: { face: [["B", B.B, 0, 1], ["A", B.A, 1, 0]], sh: [] }, gbc: { face: [["B", B.B, 0, 1], ["A", B.A, 1, 0]], sh: [] },
   gba: { face: [["B", B.B, 0, 1], ["A", B.A, 1, 0]], sh: [["L", B.L], ["R", B.R]] },
   snes: { face: "diamond", names: ["Y", "X", "B", "A"], sh: [["L", B.L], ["R", B.R]] },
-  md: { face: [["A", B.Y, 0, 1], ["B", B.B, 1, 0.5], ["C", B.A, 2, 0]], sh: [] },
-  n64: { face: [["B", B.Y, 0, 0.7], ["A", B.B, 1, 0.2]], sh: [["Z", B.L2], ["R", B.R]], stick: true },
-  ps1: { face: "diamond", names: ["□", "△", "✕", "○"], sh: [["L1", B.L], ["R1", B.R]], stick: true },
+  md: { face: [["A", B.Y, 0, 1], ["B", B.B, 1, 0.5], ["C", B.A, 2, 0]], top: [["X", B.L, 0, 1], ["Y", B.X, 1, 0.5], ["Z", B.R, 2, 0]], sh: [] },
+  n64: { face: [["B", B.Y, 0, 0.7], ["A", B.B, 1, 0.2]], sh: [["L", B.L], ["Z", B.L2], ["R", B.R]], stick: true, cpad: true },
+  ps1: { face: "diamond", names: ["□", "△", "✕", "○"], sh: [["L1", B.L], ["L2", B.L2], ["R2", B.R2], ["R1", B.R]], stick: true, rstick: true },
   psp: { face: "diamond", names: ["□", "△", "✕", "○"], sh: [["L", B.L], ["R", B.R]], stick: true },
   zx: { face: [["FIRE", B.B, 0, 0]], sh: [] }, amiga: { face: [["FIRE", B.B, 0, 0.5], ["2", B.A, 1, 0]], sh: [] },
 };
-let padOpen = false, pws = null, mask = 0, sentMask = -1, lock = null, stickOn = false;
+let padOpen = false, pws = null, mask = 0, sentMask = -1, lock = null, stickOn = false, menuMode = false, padSys = "";
 $("openPad").onclick = openPad;
-$("padClose").onclick = () => closePad(false);
 async function openPad() {
   const p = info.playing; if (!p) return;
-  build(p.system); padOpen = true; $("pad").classList.remove("hidden"); $("pad").classList.add("open");
+  padSys = p.system; padOpen = true; $("pad").classList.remove("hidden"); $("pad").classList.add("open");
   try { await document.documentElement.requestFullscreen({ navigationUI: "hide" }); await screen.orientation.lock("landscape"); } catch (_) {}
   try { lock = await navigator.wakeLock.request("screen"); } catch (_) {}
-  padConnect();
+  build(padSys); padConnect();
 }
-function closePad(ended) {
+/* Lets go of everything held, on the TV as well as on screen: used whenever the pad is hidden, closed, rebuilt or reconnects. */
+function releaseAll() {
+  const held = new Set([...touches.values()].map(t => t.kind));
+  touches.clear(); mask = 0;
+  if (pws && pws.readyState === 1) {
+    pws.send("b0"); sentMask = 0; pws.send("a0,0"); pws.send("c0,0");
+    if (held.has("act") || ffHeld) pws.send("f0"); if (rwHeld) pws.send("r0");
+  }
+  ffHeld = false; rwHeld = false;
+  document.querySelectorAll("#pad .down").forEach(e => e.classList.remove("down"));
+  document.querySelectorAll("#pad .knob").forEach(e => e.style.transform = "");
+  document.querySelectorAll("#dp .lit").forEach(e => e.classList.remove("on"));
+}
+let ffHeld = false, rwHeld = false;
+function closePad(ended, why) {
+  releaseAll();
   padOpen = false; $("pad").classList.add("hidden"); $("pad").classList.remove("open");
   if (pws) { pws.onclose = null; pws.close(); pws = null; }
   try { document.exitFullscreen && document.fullscreenElement && document.exitFullscreen(); } catch (_) {}
   try { lock && lock.release(); } catch (_) {}
-  if (ended) toast("The game has finished");
+  if (why) toast(why); else if (ended) toast("The game has finished");
 }
 function padConnect(i = 0) {
   if (!padOpen) return;
   const [a, b] = (info.padPorts || "8495-8499").split("-").map(Number); const port = a + (i % (b - a + 1));
   const s = new WebSocket("ws://" + location.hostname + ":" + port + "/pad?k=" + K);
-  let opened = false;
-  s.onopen = () => { opened = true; pws = s; sentMask = -1; send(); };
-  s.onmessage = e => { const d = e.data; if (d[0] === "p") { $("padPl").textContent = "PLAYER " + d.slice(1); buzz(40); } else if (d === "x") closePad(true); };
-  s.onclose = () => { if (pws === s) pws = null; if (padOpen) setTimeout(() => padConnect(opened ? 0 : i + 1), opened ? 800 : 300); };
+  let opened = false, full = false;
+  s.onopen = () => { opened = true; pws = s; sentMask = -1; releaseAll(); };
+  s.onmessage = e => { const d = e.data;
+    if (d[0] === "p") { $("padPl").textContent = "PLAYER " + d.slice(1); buzz(40); }
+    else if (d === "M1" || d === "M0") { menuMode = d === "M1"; releaseAll(); build(padSys); }
+    else if (d === "F") { full = true; }
+    else if (d === "x") closePad(true); };
+  s.onclose = () => { if (pws === s) pws = null; if (!padOpen) return;
+    if (full) { closePad(false, "All the player places are taken. When someone leaves, open the controller again."); return; }
+    setTimeout(() => padConnect(opened ? 0 : i + 1), opened ? 800 : 300); };
 }
 function send() { if (pws && pws.readyState === 1 && mask !== sentMask) { pws.send("b" + mask); sentMask = mask; } }
 function build(sys) {
-  const L = LAYOUT[sys] || LAYOUT.snes; stickOn = !!L.stick;
   const W = Math.max(innerWidth, innerHeight), H = Math.min(innerWidth, innerHeight);
-  const d = Math.min(H * 0.5, 230), f = Math.min(H * 0.17, 76);
   const pk = (cls, label, bit, x, y, extra = "") => `<div class="pk ${cls}" data-b="${bit}" style="left:${x}px;top:${y}px;${extra}">${label}</div>`;
+  const act = (a, label, x, y, w) => `<div class="pk small" data-act="${a}" style="left:${x}px;top:${y}px;width:${w}px">${label}</div>`;
+  if (menuMode) {
+    /* The TV's pause menu is open: arrows, OK and Back drive it. */
+    const d = Math.min(H * 0.55, 250), f = Math.min(H * 0.22, 96);
+    let h = `<div style="--d:${d}px;--f:${f}px">`;
+    h += `<div class="dpad" id="dp" style="left:${W * 0.08}px;top:${H * 0.55 - d / 2}px"><div class="arm h"></div><div class="arm v"></div>
+      <div class="lit" data-d="u" style="left:35%;top:6%"></div><div class="lit" data-d="d" style="left:35%;bottom:6%"></div>
+      <div class="lit" data-d="l" style="left:6%;top:35%"></div><div class="lit" data-d="r" style="right:6%;top:35%"></div></div>`;
+    h += `<div class="pk face" data-act="o" style="left:${W * 0.8 - f / 2}px;top:${H * 0.42 - f / 2}px;font-size:${f * 0.3}px">OK</div>`;
+    h += `<div class="pk face" data-act="k" style="left:${W * 0.8 - f * 1.5}px;top:${H * 0.42 + f * 0.6}px;font-size:${f * 0.22}px">BACK</div>`;
+    h += `<div class="pk small" style="left:${W / 2 - 70}px;top:${H * 0.12}px;width:140px;pointer-events:none">GAME MENU</div></div>`;
+    $("padKeys").innerHTML = h; return;
+  }
+  const L = LAYOUT[sys] || LAYOUT.snes; stickOn = !!L.stick;
+  /* Sizes come from the space available, so on a small or very wide phone nothing overlaps the top bar, the shoulders or each other. */
+  const top = 64, bottom = 66;
+  const usable = H - top - bottom;
+  const d = Math.max(120, Math.min(usable * (stickOn ? 0.62 : 0.8), 230)), f = Math.max(48, Math.min(usable * 0.24, 76));
   let h = `<div style="--d:${d}px;--f:${f}px">`;
-  const lx = W * 0.06, ly = H * 0.56 - d / 2;
+  const lx = Math.max(16, W * 0.05), ly = top + (usable - d) / 2 - (stickOn ? usable * 0.08 : 0);
   h += `<div class="dpad" id="dp" style="left:${lx}px;top:${ly}px"><div class="arm h"></div><div class="arm v"></div>
     <div class="lit" data-d="u" style="left:35%;top:6%"></div><div class="lit" data-d="d" style="left:35%;bottom:6%"></div>
     <div class="lit" data-d="l" style="left:6%;top:35%"></div><div class="lit" data-d="r" style="right:6%;top:35%"></div></div>`;
-  if (stickOn) h += `<div class="stick" id="st" style="left:${W * 0.34 - d * 0.35}px;top:${H - d * 0.75 - 14}px;width:${d * 0.7}px;height:${d * 0.7}px"><div class="knob"></div></div>`;
-  const cx = W * 0.82, cy = H * 0.56, gap = f * 1.05;
+  const sd = Math.min(d * 0.62, usable * 0.45);
+  if (stickOn) h += `<div class="stick" id="st" data-side="l" style="left:${Math.min(lx + d + 12, W * 0.36 - sd / 2)}px;top:${H - bottom - sd + 8}px;width:${sd}px;height:${sd}px"><div class="knob"></div></div>`;
+  if (L.rstick) h += `<div class="stick" id="st2" data-side="r" style="left:${Math.max(W * 0.64 - sd / 2, W * 0.5 + 60)}px;top:${H - bottom - sd + 8}px;width:${sd}px;height:${sd}px"><div class="knob"></div></div>`;
+  const cx = W - Math.max(16, W * 0.05) - f * 1.6, cy = top + usable * 0.5, gap = f * 1.05;
   if (L.face === "diamond") {
     const [l, t, b, r] = L.names;
     h += pk("face", l, B.Y, cx - gap - f / 2, cy - f / 2) + pk("face", t, B.X, cx - f / 2, cy - gap - f / 2) + pk("face", b, B.B, cx - f / 2, cy + gap - f / 2) + pk("face", r, B.A, cx + gap - f / 2, cy - f / 2);
   } else {
-    const n = L.face.length, ff = n === 1 ? f * 1.5 : f * 1.15;
-    L.face.forEach(([label, bit, col, row]) => {
-      const x = cx - (n - 1) * ff * 0.62 + col * ff * 1.24 - ff / 2, y = cy - ff / 2 + (row - 0.5) * ff * 0.7;
-      h += pk("face", label, bit, x, y, `width:${ff}px;height:${ff}px;font-size:${ff * (label.length > 2 ? 0.2 : 0.36)}px`);
-    });
+    const row = (list, yOff, scale) => { const n = list.length, ff = (n === 1 ? f * 1.5 : f * 1.1) * scale;
+      list.forEach(([label, bit, col, rw]) => {
+        const x = cx - (n - 1) * ff * 0.62 + col * ff * 1.24 - ff / 2, y = cy - ff / 2 + (rw - 0.5) * ff * 0.7 + yOff;
+        h += pk("face", label, bit, x, y, `width:${ff}px;height:${ff}px;font-size:${ff * (label.length > 2 ? 0.2 : 0.36)}px`);
+      }); };
+    if (L.top) { row(L.top, -f * 0.75, 0.8); row(L.face, f * 0.55, 0.9); } else row(L.face, 0, 1);
   }
-  L.sh.forEach(([label, bit], i) => { h += pk("shoulder", label, bit, i === 0 ? 72 : W - 72 - 120, 12); });
-  h += pk("small", "SELECT", B.SELECT, W / 2 - 86, H - 58) + pk("small", "START", B.START, W / 2 + 10, H - 58);
-  h += `<div class="pk small" data-act="m" style="left:${W / 2 - 38}px;top:${H * 0.2}px">MENU</div>`;
-  h += `<div class="pk small" data-act="f" style="left:${W / 2 - 38}px;top:${H * 0.2 + 46}px">FAST ▸▸</div>`;
+  if (L.cpad) { /* N64 C buttons: a small cross above the face buttons, sent as the right stick. */
+    const c = f * 0.62, ox = cx - c / 2, oy = top + 6;
+    [["C▲", 0, -1, 1, 0], ["C◀", -1, 0, 0, 1], ["C▶", 1, 0, 2, 1], ["C▼", 0, 1, 1, 2]].forEach(([n, x, y, gx, gy]) => {
+      h += `<div class="pk small" data-c="${x},${y}" style="left:${ox + (gx - 1) * c * 1.05}px;top:${oy + gy * c * 0.78}px;width:${c}px;height:${c * 0.72}px;font-size:${c * 0.3}px">${n}</div>`; });
+  }
+  /* Shoulders along the top edge, clear of the close button and the player label. */
+  const sw = 96, n = L.sh.length;
+  L.sh.forEach(([label, bit], i) => { const left = i < n / 2; const k = left ? i : n - 1 - i;
+    h += pk("shoulder", label, bit, left ? 64 + k * (sw + 8) : W - 64 - sw - k * (sw + 8), 10, `width:${sw}px`); });
+  h += pk("small", "SELECT", B.SELECT, W / 2 - 86, H - 54) + pk("small", "START", B.START, W / 2 + 10, H - 54);
+  const mx = W / 2 - 38, my = Math.max(top, H * 0.22);
+  h += act("m", "MENU", mx, my, 76);
+  h += act("f", "FAST ▸▸", mx, my + 46, 76);
+  if (REWIND.includes(sys)) h += act("r", "◂◂ BACK", mx, my + 92, 76);
   h += "</div>";
   $("padKeys").innerHTML = h;
 }
 /* Every touch is looked up each time it moves, so you can roll a thumb across buttons. */
 const touches = new Map();
 function recompute() {
-  let m = 0; let dirs = { u: 0, d: 0, l: 0, r: 0 };
-  document.querySelectorAll("#pad .pk.down").forEach(e => e.classList.remove("down"));
+  let m = 0; let dirs = { u: 0, d: 0, l: 0, r: 0 }; let cx = 0, cy = 0;
+  document.querySelectorAll("#pad .pk.down").forEach(e => { if (!e.dataset.act) e.classList.remove("down"); });
   for (const t of touches.values()) {
     if (t.kind === "dp") {
       const r = t.el.getBoundingClientRect(), dx = t.x - (r.left + r.width / 2), dy = t.y - (r.top + r.height / 2);
@@ -494,17 +562,31 @@ function recompute() {
       if (a > -157.5 && a < -22.5) dirs.u = 1; if (a > 22.5 && a < 157.5) dirs.d = 1;
       if (a > 112.5 || a < -112.5) dirs.l = 1; if (a > -67.5 && a < 67.5) dirs.r = 1;
     } else if (t.kind === "b") { m |= 1 << +t.el.dataset.b; t.el.classList.add("down"); }
+    else if (t.kind === "c") { const [x, y] = t.el.dataset.c.split(",").map(Number); cx += x; cy += y; t.el.classList.add("down"); }
+  }
+  if (menuMode) {
+    /* In the menu the arrows move the selection: one press per touch, sent as a remote key. */
+    const now = dirs.u ? "UP" : dirs.d ? "DOWN" : dirs.l ? "LEFT" : dirs.r ? "RIGHT" : "";
+    if (now && now !== lastDir) { m = 1 << B[now]; buzz(9); }
+    lastDir = now;
+    document.querySelectorAll("#dp .lit").forEach(e => e.classList.toggle("on", !!dirs[e.dataset.d]));
+    mask = now ? 1 << B[now] : 0; send(); return;
   }
   if (dirs.u) m |= 1 << B.UP; if (dirs.d) m |= 1 << B.DOWN; if (dirs.l) m |= 1 << B.LEFT; if (dirs.r) m |= 1 << B.RIGHT;
   document.querySelectorAll("#dp .lit").forEach(e => e.classList.toggle("on", !!dirs[e.dataset.d]));
   if ((m & ~mask) !== 0) buzz(9);
+  const c = Math.sign(cx) + "," + Math.sign(cy);
+  if (L_c !== c && pws && pws.readyState === 1) { pws.send("c" + Math.sign(cx) * 32767 + "," + Math.sign(cy) * 32767); L_c = c; }
   mask = m; send();
 }
+let lastDir = "", L_c = "0,0";
 function hit(t) {
   const el = document.elementFromPoint(t.clientX, t.clientY); if (!el) return { kind: "none" };
+  if (el.closest("#padClose")) return { kind: "close" };
   const dp = el.closest("#dp"); if (dp) return { kind: "dp", el: dp };
-  const st = el.closest("#st"); if (st) return { kind: "st", el: st };
+  const st = el.closest(".stick"); if (st) return { kind: "st", el: st };
   const b = el.closest("[data-b]"); if (b) return { kind: "b", el: b };
+  const c = el.closest("[data-c]"); if (c) return { kind: "c", el: c };
   const a = el.closest("[data-act]"); if (a) return { kind: "act", el: a };
   return { kind: "none" };
 }
@@ -512,16 +594,29 @@ function stick(t) {
   const r = t.el.getBoundingClientRect(), R = r.width / 2;
   let dx = (t.x - (r.left + R)) / R, dy = (t.y - (r.top + R)) / R; const l = Math.hypot(dx, dy); if (l > 1) { dx /= l; dy /= l; }
   t.el.firstChild.style.transform = `translate(${dx * R * 0.6}px,${dy * R * 0.6}px)`;
-  if (pws && pws.readyState === 1) pws.send("a" + Math.round(dx * 32767) + "," + Math.round(dy * 32767));
+  if (pws && pws.readyState === 1) pws.send((t.el.dataset.side === "r" ? "c" : "a") + Math.round(dx * 32767) + "," + Math.round(dy * 32767));
+}
+function actDown(el) {
+  buzz(20); el.classList.add("down"); if (!pws || pws.readyState !== 1) return;
+  const a = el.dataset.act;
+  if (a === "m") pws.send("m"); else if (a === "o") pws.send("o"); else if (a === "k") pws.send("k");
+  else if (a === "f") { pws.send("f1"); ffHeld = true; } else if (a === "r") { pws.send("r1"); rwHeld = true; }
+}
+function actUp(el) {
+  el.classList.remove("down"); const a = el.dataset.act;
+  if (a === "f" && ffHeld) { pws && pws.send("f0"); ffHeld = false; }
+  if (a === "r" && rwHeld) { pws && pws.send("r0"); rwHeld = false; }
 }
 const pad = $("pad");
 pad.addEventListener("touchstart", e => {
   e.preventDefault();
   for (const t of e.changedTouches) {
-    const h = hit(t); const rec = { ...h, x: t.clientX, y: t.clientY }; touches.set(t.identifier, rec);
+    const h = hit(t);
+    /* Close works as a touch (the pad swallows clicks), and also from behind the "turn sideways" message. */
+    if (h.kind === "close") { closePad(false); return; }
+    const rec = { ...h, x: t.clientX, y: t.clientY }; touches.set(t.identifier, rec);
     if (h.kind === "st") stick(rec);
-    if (h.kind === "act") { buzz(20); h.el.classList.add("down");
-      if (h.el.dataset.act === "m") pws && pws.send("m"); else pws && pws.send("f1"); }
+    if (h.kind === "act") actDown(h.el);
   }
   recompute();
 }, { passive: false });
@@ -530,22 +625,28 @@ pad.addEventListener("touchmove", e => {
   for (const t of e.changedTouches) {
     const rec = touches.get(t.identifier); if (!rec) continue; rec.x = t.clientX; rec.y = t.clientY;
     if (rec.kind === "st") { stick(rec); continue; }
-    if (rec.kind === "dp" || rec.kind === "act") continue;
-    const h = hit(t); if (h.kind === "b" || h.kind === "none") { rec.kind = h.kind; rec.el = h.el; }
+    if (rec.kind === "dp" || rec.kind === "act" || rec.kind === "close") continue;
+    const h = hit(t); if (h.kind === "b" || h.kind === "c" || h.kind === "none") { rec.kind = h.kind; rec.el = h.el; }
   }
   recompute();
 }, { passive: false });
 const end = e => {
   for (const t of e.changedTouches) {
     const rec = touches.get(t.identifier); touches.delete(t.identifier); if (!rec) continue;
-    if (rec.kind === "st") { rec.el.firstChild.style.transform = ""; pws && pws.send("a0,0"); }
-    if (rec.kind === "act") { rec.el.classList.remove("down"); if (rec.el.dataset.act === "f") pws && pws.send("f0"); }
+    if (rec.kind === "st") { rec.el.firstChild.style.transform = ""; pws && pws.send(rec.el.dataset.side === "r" ? "c0,0" : "a0,0"); }
+    if (rec.kind === "act") actUp(rec.el);
   }
   recompute();
 };
 pad.addEventListener("touchend", end); pad.addEventListener("touchcancel", end);
-addEventListener("resize", () => { if (padOpen && info.playing) build(info.playing.system); });
-document.addEventListener("visibilitychange", () => { if (document.hidden && padOpen) { touches.clear(); mask = 0; send(); pws && pws.send("f0"); document.querySelectorAll("#pad .down").forEach(e => e.classList.remove("down")); } });
+/* Mouse or pen (and a close button that doesn't depend on touch events). */
+$("padClose").addEventListener("click", () => closePad(false));
+document.querySelector(".rotate").addEventListener("click", () => { if (padOpen) closePad(false); });
+document.querySelector(".rotate").insertAdjacentHTML("beforeend", '<button class="btn" style="margin-top:8px">Close controller</button>');
+addEventListener("resize", () => { if (padOpen && info.playing) { releaseAll(); build(padSys); } });
+document.addEventListener("visibilitychange", () => { if (document.hidden && padOpen) releaseAll(); });
+addEventListener("pagehide", () => { if (padOpen) releaseAll(); });
+addEventListener("pageshow", e => { if (e.persisted && padOpen) { releaseAll(); padConnect(); } });
 </script>
 </body>
 </html>

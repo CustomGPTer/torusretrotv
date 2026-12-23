@@ -29,22 +29,22 @@ data class Palette(
 
 fun palette(t: AppTheme): Palette = when (t) {
     AppTheme.MIDNIGHT -> Palette(Color(0xFF05060D), Color(0xFF0C1022), Color(0xFF10152A), Color(0xFF171E38), Color(0xFF212A4A),
-        Color(0xFFF1F3FB), Color(0xFFA3ABC6), Color(0xFF636B88), Color(0xFF2A3354),
+        Color(0xFFF1F3FB), Color(0xFFA3ABC6), Color(0xFF7F87A3), Color(0xFF2A3354),
         Color(0xFF6E8BFF), Color(0xFFFF5FD2), Color.White, Color(0xFF6E8BFF), Color(0xFF34D399), Color(0xFFFFB547), Color(0xFFFF5D73))
     AppTheme.ARCADE -> Palette(Color(0xFF07040F), Color(0xFF150A2A), Color(0xFF140C26), Color(0xFF1E1236), Color(0xFF2A1A49),
-        Color(0xFFFBF5FF), Color(0xFFB7A6D6), Color(0xFF6E5F8F), Color(0xFF3A2A5E),
+        Color(0xFFFBF5FF), Color(0xFFB7A6D6), Color(0xFF8B7BAB), Color(0xFF3A2A5E),
         Color(0xFFFF3DCB), Color(0xFF24E5FF), Color.White, Color(0xFFFF3DCB), Color(0xFF5CF2A6), Color(0xFFFFC65C), Color(0xFFFF5D73))
     AppTheme.CARBON -> Palette(Color(0xFF000000), Color(0xFF0B0B0E), Color(0xFF101114), Color(0xFF18191E), Color(0xFF22242B),
-        Color(0xFFF4F5F7), Color(0xFF9DA1AB), Color(0xFF5E626C), Color(0xFF2A2C33),
+        Color(0xFFF4F5F7), Color(0xFF9DA1AB), Color(0xFF7F838D), Color(0xFF2A2C33),
         Color(0xFFE8ECF4), Color(0xFF7CC4FF), Color(0xFF0A0A0C), Color(0xFFBFC8D8), Color(0xFF34D399), Color(0xFFFFB547), Color(0xFFFF5D73))
     AppTheme.SUNSET -> Palette(Color(0xFF0D0607), Color(0xFF26100F), Color(0xFF1B0E0E), Color(0xFF261413), Color(0xFF331C1A),
-        Color(0xFFFFF2EC), Color(0xFFD2ABA0), Color(0xFF8A6A61), Color(0xFF4A2A26),
+        Color(0xFFFFF2EC), Color(0xFFD2ABA0), Color(0xFF9D7B71), Color(0xFF4A2A26),
         Color(0xFFFF7A45), Color(0xFFFFC94D), Color(0xFF1A0A06), Color(0xFFFF7A45), Color(0xFF5CE0A0), Color(0xFFFFC94D), Color(0xFFFF5D73))
     AppTheme.OCEAN -> Palette(Color(0xFF020C16), Color(0xFF052238), Color(0xFF061A2B), Color(0xFF0A2639), Color(0xFF10344C),
-        Color(0xFFE8F6FD), Color(0xFF90B6CB), Color(0xFF557A90), Color(0xFF1A4560),
+        Color(0xFFE8F6FD), Color(0xFF90B6CB), Color(0xFF6B91A6), Color(0xFF1A4560),
         Color(0xFF3FD5FF), Color(0xFF7C8CFF), Color(0xFF02131D), Color(0xFF3FD5FF), Color(0xFF4BE3A0), Color(0xFFFFC65C), Color(0xFFFF6B7D))
     AppTheme.FOREST -> Palette(Color(0xFF040D09), Color(0xFF0A2318), Color(0xFF0A1A13), Color(0xFF10261C), Color(0xFF173326),
-        Color(0xFFE9F7EF), Color(0xFF93B8A4), Color(0xFF587A68), Color(0xFF214636),
+        Color(0xFFE9F7EF), Color(0xFF93B8A4), Color(0xFF6E927F), Color(0xFF214636),
         Color(0xFF4BE3A0), Color(0xFFC6F06B), Color(0xFF04140D), Color(0xFF4BE3A0), Color(0xFF4BE3A0), Color(0xFFFFC65C), Color(0xFFFF6B7D))
 }
 

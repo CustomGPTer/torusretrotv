@@ -12,19 +12,34 @@ object Native {
     @JvmStatic external fun setButtons(port: Int, mask: Int)
     @JvmStatic external fun setAxis(port: Int, axis: Int, value: Int)
     @JvmStatic external fun key(down: Boolean, retroKey: Int, ch: Int, mods: Int)
+    /** Lets go of every typing key still held. */
+    @JvmStatic external fun releaseKeys()
     @JvmStatic external fun setPaused(paused: Boolean)
     @JvmStatic external fun setFastForward(speed: Int)
     @JvmStatic external fun setRewinding(on: Boolean)
     @JvmStatic external fun configure(look: Int, rewind: Boolean, runAhead: Boolean, aspect: Float)
     @JvmStatic external fun reset()
     @JvmStatic external fun saveState(): ByteArray?
-    @JvmStatic external fun loadState(data: ByteArray): Boolean
+    /** 1 loaded, -1 refused, 2 waiting for the engine to finish starting (then watch [lastLoad]). */
+    @JvmStatic external fun loadState(data: ByteArray): Int
+    /** What became of the last load: 0 nothing pending, 1 loaded, 2 still waiting, -1 refused. Safe from any thread. */
+    @JvmStatic external fun lastLoad(): Int
     @JvmStatic external fun getSram(): ByteArray?
-    @JvmStatic external fun setSram(data: ByteArray)
+    /** 1 loaded, 0 the game has no in-game save memory, -1 refused (the file is shorter than the game's memory). */
+    @JvmStatic external fun setSram(data: ByteArray): Int
+    /** Other engine memory, such as a cartridge's clock ([MEMORY_RTC]). */
+    @JvmStatic external fun getMemory(id: Int): ByteArray?
+    @JvmStatic external fun setMemory(id: Int, data: ByteArray): Int
     @JvmStatic external fun screenshot(): IntArray?
     @JvmStatic external fun discCount(): Int
     @JvmStatic external fun discIndex(): Int
     @JvmStatic external fun setDisc(index: Int): Boolean
     @JvmStatic external fun fps(): Float
+    @JvmStatic external fun setDisplayRate(hz: Float)
+    /** Before [load]: the controller type to plug in, by part of its name (e.g. "dualshock"). */
+    @JvmStatic external fun setDeviceHint(hint: String)
+    /** The next notice from the engine for the player, or null. */
+    @JvmStatic external fun message(): String?
+    const val MEMORY_RTC = 1
     @JvmStatic external fun close()
 }

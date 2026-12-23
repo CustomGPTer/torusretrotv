@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Environment
 import android.os.ParcelFileDescriptor
+import android.os.StatFs
 import android.provider.DocumentsContract
 import uk.jj.torusretrotv.library.Game
 import uk.jj.torusretrotv.library.Smb
@@ -16,7 +17,11 @@ import uk.jj.torusretrotv.library.ZipPick
 /**
  * Turns a game's location into a file path an engine can open. Games read in place where possible:
  * a plain path, or a USB document mapped to its real path. Zipped games are unpacked once into the
- * cache; a cue sheet seen only through the folder picker is copied with its tracks.
+ * cache; a disc (cue sheet, playlist or CloneCD image) seen only through the folder picker or on a network
+ * folder is copied with every file it needs, keeping their folders, so the engine finds them all.
+ *
+ * Nothing half-copied is ever used: every file is written to a temporary name, checked, then put in place, and a
+ * game's cached copy only counts once all of it arrived.
  */
 class Content(private val c: Context) {
     private val open = ArrayList<ParcelFileDescriptor>()
@@ -38,10 +43,15 @@ class Content(private val c: Context) {
     }
 
     private fun one(location: String, g: Game): String {
-        if ('#' in location && location.substringAfterLast('#').contains('.')) {
-            val archive = location.substringBeforeLast('#')
-            return if (archive.lowercase().endsWith(".7z")) un7z(archive, location.substringAfterLast('#'), g)
-            else unzip(archive, location.substringAfterLast('#'), g)
+        // "folder/game.zip#game.sfc": only when the part before '#' really is an archive (a '#' can be in a plain name).
+        val hash = location.lastIndexOf('#')
+        if (hash > 0) {
+            val archive = location.substring(0, hash)
+            val entry = location.substring(hash + 1)
+            when {
+                archive.lowercase().endsWith(".7z") -> return un7z(archive, entry, g)
+                archive.lowercase().endsWith(".zip") -> return unzip(archive, entry, g)
+            }
         }
         if (location.lowercase().endsWith(".7z")) return un7z(location, null, g)
         if (location.startsWith("smb://")) return fromNetwork(location, g)
@@ -51,8 +61,8 @@ class Content(private val c: Context) {
         }
         val uri = Uri.parse(location)
         realPath(uri)?.let { return it }
-        val name = location.substringAfterLast("%2F").let { Uri.decode(it) }.substringAfterLast('/')
-        if (name.lowercase().endsWith(".cue")) return copyCue(uri, g)
+        val name = runCatching { DocumentsContract.getDocumentId(uri) }.getOrDefault(location).substringAfterLast('/').substringAfterLast(':')
+        if (isSheet(name)) return copySheet(uri, g)
         // A single file the engine can read through the open handle.
         val pfd = c.contentResolver.openFileDescriptor(uri, "r") ?: error("Couldn't open the game on the USB drive.")
         open += pfd
@@ -72,53 +82,65 @@ class Content(private val c: Context) {
         else if (location.startsWith("content://")) c.contentResolver.openInputStream(Uri.parse(location)) ?: error("Couldn't open the archive")
         else File(location).inputStream()
 
+    /** The folder a game is staged in. Marked complete only once everything is there, so a cut-off copy is never reused. */
+    private fun stage(g: Game) = File(cache, g.id).apply { mkdirs() }
+    private fun complete(dir: File) = File(dir, ".complete").exists()
+    private fun markComplete(dir: File) = runCatching { File(dir, ".complete").createNewFile() }
+    private fun startOver(dir: File) { dir.deleteRecursively(); dir.mkdirs() }
+
     private fun unzip(zip: String, entry: String, g: Game): String {
-        val out = File(cache, "${g.id}/$entry")
-        if (out.exists() && out.length() > 0) return out.absolutePath
-        out.parentFile?.mkdirs()
-        val tmp = File(out.path + ".part")
-        val real = if (zip.startsWith("smb://")) null else if (zip.startsWith("content://")) realPath(Uri.parse(zip)) else zip
-        // A zipped disc (cue sheet plus tracks) is unpacked whole so the engine can find the tracks.
+        val dir = stage(g)
+        // A zipped disc (cue sheet plus tracks) is unpacked whole, keeping the zip's folders, so the engine finds the tracks.
         val all = ZipPick.needsAll(entry)
-        fun others(name: String) = all && name.substringAfterLast('/') != entry && !name.endsWith("/")
+        fun wanted(name: String) = !name.endsWith("/") && (all || name.substringAfterLast('/') == entry)
+        fun target(name: String) = File(dir, if (all) safeRel(name) else entry)
+        val real = if (zip.startsWith("smb://")) null else if (zip.startsWith("content://")) realPath(Uri.parse(zip)) else zip
+        var main: File? = null
+        if (complete(dir)) {
+            // Already unpacked: find the entry again (its folder inside the zip may not be the top).
+            dir.walkTopDown().firstOrNull { it.isFile && it.name == entry }?.let { return it.absolutePath }
+        }
+        startOver(dir)
         if (real != null) {
             ZipFile(real).use { z ->
-                val e = z.entries().asSequence().firstOrNull { it.name.substringAfterLast('/') == entry } ?: error("The game isn't in its zip any more.")
-                z.entries().asSequence().filter { others(it.name) }.forEach { t ->
-                    val f = File(out.parentFile, t.name.substringAfterLast('/'))
-                    if (!(f.exists() && f.length() == t.size)) z.getInputStream(t).use { i -> f.outputStream().use { i.copyTo(it, 1 shl 20) } }
+                val list = z.entries().asSequence().filter { wanted(it.name) }.toList()
+                if (list.none { it.name.substringAfterLast('/') == entry }) error("The game isn't in its zip any more.")
+                ensureRoom(list.sumOf { it.size.coerceAtLeast(0) }, keep = g.id)
+                val total = list.sumOf { it.size.coerceAtLeast(0) }; var done = 0L
+                for (e in list) {
+                    val out = target(e.name)
+                    z.getInputStream(e).use { i -> writeChecked(i, out, e.size, e.name.substringAfterLast('/')) { n -> done += n; if (total > 0) progress?.invoke(done.toFloat() / total, e.name.substringAfterLast('/')) } }
+                    if (e.name.substringAfterLast('/') == entry) main = out
                 }
-                z.getInputStream(e).use { i -> tmp.outputStream().use { i.copyTo(it) } }
             }
         } else {
-            var found = false
+            ensureRoom(g.size, keep = g.id)
             ZipInputStream(stream(zip)).use { z ->
                 while (true) {
                     val e = z.nextEntry ?: break
-                    if (e.name.substringAfterLast('/') == entry) {
-                        tmp.outputStream().use { copy(z, it, e.size.takeIf { s -> s > 0 } ?: g.size, entry) }; found = true
-                        if (!all) break
-                    } else if (others(e.name)) {
-                        File(out.parentFile, e.name.substringAfterLast('/')).outputStream().use { copy(z, it, g.size, e.name.substringAfterLast('/')) }
-                    }
+                    if (!wanted(e.name)) continue
+                    val out = target(e.name)
+                    writeChecked(z, out, e.size.takeIf { it > 0 } ?: -1, e.name.substringAfterLast('/'), closeInput = false) { }
+                    if (e.name.substringAfterLast('/') == entry) { main = out; if (!all) break }
                 }
             }
-            if (!found) { tmp.delete(); error("The game isn't in its zip any more.") }
         }
-        tmp.renameTo(out)
-        trimCache(keep = g.id)
-        return out.absolutePath
+        val m = main ?: run { startOver(dir); error("The game isn't in its zip any more.") }
+        markComplete(dir)
+        return m.absolutePath
     }
 
     /** A .7z is read from the drive when it can be; from a network folder or the folder picker it's copied first. */
     private fun un7z(archive: String, entry: String?, g: Game): String {
-        val dir = File(cache, g.id).apply { mkdirs() }
-        if (entry != null) File(dir, entry).takeIf { it.isFile && it.length() > 0 }?.let { return it.absolutePath }
+        val dir = stage(g)
+        if (entry != null && complete(dir)) dir.walkTopDown().firstOrNull { it.isFile && it.name == entry }?.let { return it.absolutePath }
+        startOver(dir)
         val local = when {
             archive.startsWith("smb://") -> null
             archive.startsWith("content://") -> realPath(Uri.parse(archive))
             else -> archive.takeIf { File(it).isFile } ?: error("This game's file isn't there any more. If it's on a USB drive, plug it back in and try again.")
         }
+        ensureRoom(g.size * (if (local == null) 2 else 1), keep = g.id)
         val src = local?.let { File(it) } ?: run {
             val copy = File(dir, "game.7z.part")
             try { stream(archive).use { i -> copy.outputStream().use { copy(i, it, g.size, archive.substringAfterLast('/').substringAfterLast("%2F")) } } }
@@ -128,30 +150,40 @@ class Content(private val c: Context) {
         try {
             val out = uk.jj.torusretrotv.library.SevenZ.extract(src, entry, dir) { p, n -> progress?.invoke(p, n) }
             progress?.invoke(1f, "")
-            trimCache(keep = g.id)
+            if (local == null) src.delete()
+            markComplete(dir)
             return out.absolutePath
-        } finally { if (local == null) src.delete() }
+        } catch (e: Exception) { startOver(dir); throw e }
+        finally { if (local == null) src.delete() }
     }
 
-    private fun copyCue(cue: Uri, g: Game): String {
-        val dir = File(cache, g.id).apply { mkdirs() }
-        val text = c.contentResolver.openInputStream(cue)!!.bufferedReader().use { it.readText() }
-        val parentDoc = DocumentsContract.getDocumentId(cue).substringBeforeLast('/')
-        val tree = DocumentsContract.getTreeDocumentId(cue)
-        val treeUri = DocumentsContract.buildTreeDocumentUri(cue.authority, tree)
-        val files = Regex("FILE\\s+\"?([^\"\\n]+?)\"?\\s+\\w+\\s*$", RegexOption.MULTILINE).findAll(text).map { it.groupValues[1].trim() }.toList()
-        val cueName = DocumentsContract.getDocumentId(cue).substringAfterLast('/')
-        File(dir, cueName).writeText(text)
-        for ((i, f) in files.withIndex()) {
-            val out = File(dir, f)
-            if (out.exists() && out.length() > 0) continue
-            val doc = DocumentsContract.buildDocumentUriUsingTree(treeUri, "$parentDoc/$f")
-            progress?.invoke(i / files.size.toFloat(), f)
-            c.contentResolver.openInputStream(doc)!!.use { i2 -> out.outputStream().use { i2.copyTo(it, 1 shl 20) } }
+    /**
+     * A disc seen only through the folder picker: the sheet and every file it needs (tracks, the discs of a playlist,
+     * a CloneCD image's .img and .sub) are copied with their folders kept.
+     */
+    private fun copySheet(sheet: Uri, g: Game): String {
+        val dir = stage(g)
+        val sheetId = DocumentsContract.getDocumentId(sheet)
+        val tree = DocumentsContract.getTreeDocumentId(sheet)
+        val treeUri = DocumentsContract.buildTreeDocumentUri(sheet.authority, tree)
+        val parentDoc = sheetId.substringBeforeLast('/')
+        val sheetName = sheetId.substringAfterLast('/').substringAfterLast(':')
+        fun doc(rel: String) = DocumentsContract.buildDocumentUriUsingTree(treeUri, normalise("$parentDoc/$rel"))
+        fun size(u: Uri): Long = runCatching { c.contentResolver.query(u, arrayOf(DocumentsContract.Document.COLUMN_SIZE), null, null, null)?.use { if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else -1L } }.getOrNull() ?: -1L
+        val files = companions(sheetName) { rel -> c.contentResolver.openInputStream(doc(rel))?.bufferedReader()?.use { it.readText() } }
+        if (complete(dir) && files.all { optional(it) || File(dir, safeRel(it)).let { f -> f.isFile && (size(doc(it)) < 0 || f.length() == size(doc(it))) } }) return File(dir, safeRel(sheetName)).absolutePath
+        startOver(dir)
+        ensureRoom(files.sumOf { size(doc(it)).coerceAtLeast(0) }, keep = g.id)
+        for ((i, rel) in files.withIndex()) {
+            val u = doc(rel)
+            progress?.invoke(i / files.size.toFloat(), rel.substringAfterLast('/'))
+            val input = runCatching { c.contentResolver.openInputStream(u) }.getOrNull()
+            if (input == null) { if (optional(rel)) continue; startOver(dir); error("${rel.substringAfterLast('/')} isn't next to the game on the USB drive.") }
+            try { writeChecked(input, File(dir, safeRel(rel)), size(u), rel.substringAfterLast('/')) { } } catch (e: Exception) { startOver(dir); throw e }
         }
         progress?.invoke(1f, "")
-        trimCache(keep = g.id)
-        return File(dir, cueName).absolutePath
+        markComplete(dir)
+        return File(dir, safeRel(sheetName)).absolutePath
     }
 
     /** Copies with progress (for network folders and zips, which can take a while). */
@@ -165,42 +197,117 @@ class Content(private val c: Context) {
     }
 
     /**
-     * Network games are copied to the TV once and kept with the last few played, so the next start is
-     * instant. A cue sheet brings its tracks with it.
+     * Writes one file: to a temporary name, then checks it's complete ([expected] bytes, when known), then puts it
+     * in place. Anything short or failing leaves nothing behind under the real name.
+     */
+    private fun writeChecked(input: InputStream, out: File, expected: Long, name: String, closeInput: Boolean = true, onBytes: (Long) -> Unit) {
+        out.parentFile?.mkdirs()
+        val tmp = File(out.path + ".part")
+        var done = 0L; var last = 0L
+        try {
+            tmp.outputStream().use { o ->
+                val buf = ByteArray(1 shl 20)
+                while (true) {
+                    val r = input.read(buf); if (r < 0) break
+                    o.write(buf, 0, r); done += r; onBytes(r.toLong())
+                    if (expected > 0 && done - last > (2 shl 20)) { last = done; progress?.invoke((done.toFloat() / expected).coerceIn(0f, 1f), name) }
+                }
+            }
+        } finally { if (closeInput) runCatching { input.close() } }
+        if (expected >= 0 && done != expected) { tmp.delete(); error("$name didn't copy in full. Check the drive or network and try again.") }
+        out.delete()
+        if (!tmp.renameTo(out)) { tmp.delete(); error("$name couldn't be put in place. Check the TV's free space.") }
+    }
+
+    /**
+     * Network games are copied to the TV once and kept with the last few played, so the next start is instant. A disc
+     * brings every file it needs. A cached copy is used again only if the file on the network folder is unchanged
+     * (same size and date); anything else is copied afresh.
      */
     private fun fromNetwork(location: String, g: Game): String {
         val a = Smb.parse(location) ?: error("That network location isn't right.")
-        val dir = File(cache, g.id).apply { mkdirs() }
-        fun fetch(addr: Smb.Address): File {
-            val name = addr.path.substringAfterLast('/')
-            val out = File(dir, name)
-            val size = Smb.size(addr)
-            if (out.exists() && (size < 0 || out.length() == size)) return out
-            val tmp = File(out.path + ".part")
-            try {
-                Smb.stream(addr).use { i -> tmp.outputStream().use { copy(i, it, size, name) } }
-            } catch (e: Exception) {
-                tmp.delete(); error("Couldn't copy the game from the network folder. " + Smb.explain(e))
+        val dir = stage(g)
+        val parent = a.path.substringBeforeLast('/', "")
+        val name = a.path.substringAfterLast('/')
+        fun addr(rel: String) = a.copy(path = normalise(if (parent.isEmpty()) rel else "$parent/$rel"))
+        val files = companions(name) { rel -> runCatching { Smb.stream(addr(rel)).use { it.readBytes().toString(Charsets.UTF_8) } }.getOrNull() }
+        val infos = files.associateWith { Smb.info(addr(it)) }.filter { (rel, i) -> i != null || !optional(rel) }
+        val meta = File(dir, ".source")
+        val want = infos.entries.joinToString("\n") { (rel, i) -> "$rel|${i?.first}|${i?.second}" }
+        val fresh = complete(dir) && meta.isFile && meta.readText() == want && infos.values.all { it != null } &&
+            infos.keys.all { rel -> File(dir, safeRel(rel)).let { f -> f.isFile && f.length() == infos[rel]!!.first } }
+        if (!fresh) {
+            startOver(dir)
+            ensureRoom(infos.values.sumOf { it?.first?.coerceAtLeast(0) ?: 0 }, keep = g.id)
+            for (rel in infos.keys) {
+                val i = infos[rel]
+                try { Smb.stream(addr(rel)).use { s -> writeChecked(s, File(dir, safeRel(rel)), i?.first ?: -1, rel.substringAfterLast('/'), closeInput = false) { } } }
+                catch (e: Exception) { startOver(dir); error("Couldn't copy the game from the network folder. " + Smb.explain(e)) }
             }
-            tmp.renameTo(out)
-            return out
-        }
-        val main = fetch(a)
-        if (main.name.lowercase().endsWith(".cue")) {
-            val parent = a.path.substringBeforeLast('/', "")
-            Regex("FILE\\s+\"?([^\"\\n]+?)\"?\\s+\\w+\\s*$", RegexOption.MULTILINE).findAll(main.readText()).map { it.groupValues[1].trim() }.forEach { t ->
-                fetch(a.copy(path = if (parent.isEmpty()) t else "$parent/$t"))
-            }
+            meta.writeText(want)
+            markComplete(dir)
         }
         progress?.invoke(1f, "")
-        trimCache(keep = g.id)
-        return main.absolutePath
+        return File(dir, safeRel(name)).absolutePath
     }
 
-    /** Unpacked games are kept for the last few played, so the next start is instant. */
-    private fun trimCache(keep: String) {
-        val dirs = cache.listFiles()?.filter { it.isDirectory && it.name != keep }?.sortedByDescending { it.lastModified() } ?: return
-        var total = dirs.sumOf { d -> d.walkTopDown().filter { it.isFile }.sumOf { it.length() } }
-        for (d in dirs.drop(2).reversed()) { if (total < 2L * 1024 * 1024 * 1024) break; total -= d.walkTopDown().filter { it.isFile }.sumOf { it.length() }; d.deleteRecursively() }
+    /**
+     * Unpacked and copied games are kept for the last few played, within 2 GB and always leaving room for saves.
+     * Room is made before copying (not after), oldest first; the game being started is never removed.
+     */
+    private fun ensureRoom(incoming: Long, keep: String) {
+        val reserve = 300L * 1024 * 1024
+        val limit = 2L * 1024 * 1024 * 1024
+        val dirs = cache.listFiles()?.filter { it.isDirectory && it.name != keep }?.sortedBy { it.lastModified() }?.toMutableList() ?: return
+        fun size(d: File) = d.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        var total = dirs.sumOf(::size)
+        fun free() = runCatching { StatFs(cache.path).availableBytes }.getOrDefault(Long.MAX_VALUE)
+        while (dirs.isNotEmpty() && (total + incoming > limit || free() < incoming + reserve)) {
+            val d = dirs.removeAt(0); total -= size(d); d.deleteRecursively()
+        }
+        if (free() < incoming + reserve) error("There isn't room on the TV to copy this game and still keep your saves safe. Free some space, or play it from a USB drive.")
+    }
+
+    companion object {
+        private val cueFile = Regex("FILE\\s+\"?([^\"\\n]+?)\"?\\s+\\w+\\s*$", RegexOption.MULTILINE)
+        fun cueFiles(text: String): List<String> = cueFile.findAll(text).map { it.groupValues[1].trim() }.toList()
+        fun m3uFiles(text: String): List<String> = text.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
+
+        /** Files a disc can do without (a CloneCD image's subchannel data). */
+        fun optional(rel: String) = rel.lowercase().endsWith(".sub")
+
+        /** Sheet types that need other files with them. */
+        fun isSheet(name: String) = name.substringAfterLast('.', "").lowercase() in setOf("cue", "m3u", "ccd")
+
+        /** "a/b/../c" -> "a/c", backslashes to slashes. */
+        fun normalise(p: String): String {
+            val out = ArrayList<String>()
+            for (part in p.replace('\\', '/').split('/')) when (part) { "", "." -> {}; ".." -> if (out.isNotEmpty()) out.removeAt(out.lastIndex); else -> out += part }
+            return (if (p.startsWith("/")) "/" else "") + out.joinToString("/")
+        }
+
+        /** A relative path that can't leave the folder it's put in. */
+        fun safeRel(p: String): String = normalise(p).trimStart('/').split('/').filter { it != ".." && it.isNotBlank() }.joinToString("/").ifBlank { "file" }
+
+        /**
+         * Every file a game needs, relative to the first one: the file itself, a cue sheet's tracks, a playlist's
+         * discs (and their tracks), a CloneCD image's .img and .sub. [read] gives a sheet's text.
+         */
+        fun companions(first: String, read: (String) -> String?): List<String> {
+            val out = LinkedHashSet<String>()
+            fun add(rel: String, depth: Int) {
+                val r = normalise(rel)
+                if (!out.add(r) || depth > 3) return
+                val base = r.substringBeforeLast('/', "")
+                fun child(x: String) = if (base.isEmpty()) x else "$base/$x"
+                when (r.substringAfterLast('.', "").lowercase()) {
+                    "cue" -> read(r)?.let { cueFiles(it).forEach { t -> add(child(t.replace('\\', '/')), depth + 1) } }
+                    "m3u" -> read(r)?.let { m3uFiles(it).forEach { t -> add(child(t.replace('\\', '/')), depth + 1) } }
+                    "ccd" -> { val stem = r.substringBeforeLast('.'); out += "$stem.img"; out += "$stem.sub" }
+                }
+            }
+            add(first, 0)
+            return out.toList()
+        }
     }
 }

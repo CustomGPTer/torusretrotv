@@ -1,5 +1,7 @@
 package uk.jj.torusretrotv.ui
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import android.app.Activity
 import android.content.Intent
 import android.speech.RecognizerIntent
@@ -68,9 +70,9 @@ private enum class Sort(val label: String) { AZ("A to Z"), YEAR("Year"), RECENT(
 /** A grid of games with a header, shared by the system and collection pages. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun GameGrid(games: List<Game>, entry: FocusRequester, header: @Composable () -> Unit, showSystem: Boolean = true) {
+fun GameGrid(games: List<Game>, entry: FocusRequester, header: @Composable () -> Unit, showSystem: Boolean = true, newestFirst: Boolean = false) {
     val pal = LocalPalette.current
-    var sort by rememberSaveable { mutableStateOf(Sort.AZ) }
+    var sort by rememberSaveable { mutableStateOf(if (newestFirst) Sort.ADDED else Sort.AZ) }
     val prof = Store.profile
     val sorted = remember(games, sort) {
         when (sort) {
@@ -156,13 +158,17 @@ private fun SystemHeader(id: String) {
 fun SystemsScreen(entry: FocusRequester) {
     val pal = LocalPalette.current
     val lib by Library.data.collectAsState()
-    val counts = remember(lib) { lib.games.groupBy { it.system }.mapValues { (_, v) -> v.map { it.group }.distinct().size } }
+    val settings by Store.settings.flow.collectAsState()
+    val profiles by Store.profiles.flow.collectAsState()
+    // Counted from exactly what each system's page will show: this profile's games, one per title in the chosen region.
+    val counts = remember(lib, settings.region, profiles) { Library.titles(Library.visible(lib.games), settings.region).map { it.main }.groupingBy { it.system }.eachCount() }
     Column(Modifier.fillMaxSize().background(pal.bg).padding(start = RailWidth + 52.dp, top = 48.dp)) {
         Text("Systems", style = MaterialTheme.typography.displayMedium, color = pal.text)
         Spacer(Modifier.height(6.dp))
         Text("Eleven machines, one library. Pick one to see its games.", style = MaterialTheme.typography.bodyLarge, color = pal.muted)
         Spacer(Modifier.height(30.dp))
-        LazyVerticalGrid(GridCells.Adaptive(260.dp), Modifier.fillMaxSize().focusRestorer().focusGroup(), contentPadding = PaddingValues(end = 52.dp, bottom = 60.dp),
+        // Room above the first row for a card that grows and lights its edge when chosen.
+        LazyVerticalGrid(GridCells.Adaptive(260.dp), Modifier.fillMaxSize().focusRestorer().focusGroup(), contentPadding = PaddingValues(top = 14.dp, start = 10.dp, end = 52.dp, bottom = 60.dp),
             horizontalArrangement = Arrangement.spacedBy(24.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
             items(Systems.all, key = { it.id }) { s ->
                 SystemCard(s.id, counts[s.id] ?: 0, { Nav.go(Route.System(s.id)) }, requester = if (s == Systems.all.first()) entry else null)
@@ -171,21 +177,23 @@ fun SystemsScreen(entry: FocusRequester) {
     }
 }
 
-/** Games for a named collection (built-in ones, or the player's own). */
-fun collectionGames(key: String): List<Game> {
-    val lib = Library.data.value
-    val titles = Library.titles(Library.visible(lib.games), Store.settings.value.region).map { it.main }
+/** This profile's titles, worked out once and shared by every collection on a screen. */
+fun visibleTitles(): List<Game> = Library.titles(Library.visible(Library.data.value.games), Store.settings.value.region).map { it.main }
+
+/** Games for a named collection (built-in ones, or the player's own). Only games this profile may see. */
+fun collectionGames(key: String, titles: List<Game> = visibleTitles()): List<Game> {
     val p = Store.profile
+    val byId = titles.associateBy { it.id }
     return when {
-        key == "favs" -> p.favourites.mapNotNull { id -> titles.firstOrNull { it.id == id } ?: Library.game(id) }
+        key == "favs" -> p.favourites.mapNotNull { id -> byId[id] ?: Library.visibleGame(id) }
         key == "added" -> titles.sortedByDescending { it.added }.take(60)
-        key == "multi" -> titles.filter { it.players >= 2 }
+        key == "multi" -> titles.filter(::multiplayer)
         key.startsWith("decade:") -> {
             val r = when (key.substringAfter(':')) { "The 1980s" -> 1980..1989; "The 1990s" -> 1990..1999; else -> 2000..2009 }
             titles.filter { it.year.toIntOrNull() in r }
         }
         key.startsWith("genre:") -> titles.filter { it.genre.equals(key.substringAfter(':'), true) }
-        key.startsWith("user:") -> p.collections.firstOrNull { it.id == key.substringAfter(':') }?.games?.mapNotNull { Library.game(it) } ?: emptyList()
+        key.startsWith("user:") -> p.collections.firstOrNull { it.id == key.substringAfter(':') }?.games?.mapNotNull { Library.visibleGame(it) } ?: emptyList()
         else -> emptyList()
     }
 }
@@ -203,7 +211,7 @@ fun CollectionScreen(key: String, title: String, entry: FocusRequester) {
             Spacer(Modifier.height(48.dp))
             Text("COLLECTION", style = MaterialTheme.typography.labelMedium, color = pal.accent, fontSize = 13.sp)
             Text(title, style = MaterialTheme.typography.displayMedium, color = pal.text)
-        })
+        }, newestFirst = key == "added")
     }
 }
 
@@ -213,16 +221,16 @@ fun CollectionsScreen(entry: FocusRequester) {
     val lib by Library.data.collectAsState()
     val profiles by Store.profiles.flow.collectAsState()
     val items = remember(lib, profiles) {
-        val titles = Library.titles(Library.visible(lib.games), Store.settings.value.region).map { it.main }
+        val titles = visibleTitles()
         val out = ArrayList<Triple<String, String, List<Game>>>()
-        out += Triple("favs", "Favourites", collectionGames("favs"))
-        out += Triple("added", "Recently added", collectionGames("added"))
-        out += Triple("multi", "Play together", collectionGames("multi"))
-        for (d in listOf("The 1980s", "The 1990s", "The 2000s")) out += Triple("decade:$d", d, collectionGames("decade:$d"))
+        out += Triple("favs", "Favourites", collectionGames("favs", titles))
+        out += Triple("added", "Recently added", collectionGames("added", titles))
+        out += Triple("multi", "More than one player", collectionGames("multi", titles))
+        for (d in listOf("The 1980s", "The 1990s", "The 2000s")) out += Triple("decade:$d", d, collectionGames("decade:$d", titles))
         titles.map { it.genre }.filter { it.isNotBlank() }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.take(10).forEach { (genre, _) ->
             out += Triple("genre:$genre", genre, titles.filter { it.genre == genre })
         }
-        Store.profile.collections.forEach { c -> out += Triple("user:${c.id}", c.name, c.games.mapNotNull { Library.game(it) }) }
+        Store.profile.collections.forEach { c -> out += Triple("user:${c.id}", c.name, c.games.mapNotNull { Library.visibleGame(it) }) }
         out.filter { it.third.isNotEmpty() }
     }
     Column(Modifier.fillMaxSize().background(pal.bg).padding(start = RailWidth + 52.dp, top = 48.dp)) {
@@ -274,32 +282,33 @@ fun UnsortedScreen(entry: FocusRequester) {
 
 /** A remote-friendly keyboard: a grid of letters and digits, with space, delete and voice. */
 @Composable
-fun Keyboard(text: String, onText: (String) -> Unit, modifier: Modifier = Modifier, entry: FocusRequester? = null, onVoice: (() -> Unit)? = null) {
+fun Keyboard(text: String, onText: (String) -> Unit, modifier: Modifier = Modifier, entry: FocusRequester? = null, onVoice: (() -> Unit)? = null, key: androidx.compose.ui.unit.Dp = 52.dp) {
     val pal = LocalPalette.current
     val keys = listOf("ABCDEF", "GHIJKL", "MNOPQR", "STUVWX", "YZ1234", "567890")
-    Column(modifier.focusRestorer().focusGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val gap = if (key < 48.dp) 6.dp else 8.dp
+    Column(modifier.focusRestorer().focusGroup(), verticalArrangement = Arrangement.spacedBy(gap)) {
         keys.forEachIndexed { r, row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
                 row.forEachIndexed { c, ch ->
-                    TvSurface({ onText(text + ch.lowercase()) }, Modifier.size(52.dp), shape = RoundedCornerShape(12.dp), color = pal.card, focusColor = Color.White,
-                        scale = 1.12f, requester = if (r == 0 && c == 0) entry else null, glow = false) { f ->
-                        Text(ch.toString(), color = if (f) Color(0xFF0A0C14) else pal.text, fontFamily = Outfit, fontWeight = FontWeight.Bold, fontSize = 20.sp, modifier = Modifier.align(Alignment.Center))
+                    TvSurface({ onText(text + ch.lowercase()) }, Modifier.size(key), shape = RoundedCornerShape(12.dp), color = pal.card, focusColor = Color.White,
+                        scale = 1.12f, requester = if (r == 0 && c == 0) entry else null, glow = false, label = ch.toString()) { f ->
+                        Text(ch.toString(), color = if (f) Color(0xFF0A0C14) else pal.text, fontFamily = Outfit, fontWeight = FontWeight.Bold, fontSize = (key.value * 0.38f).sp, modifier = Modifier.align(Alignment.Center))
                     }
                 }
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            KeyWide(Icons.Rounded.SpaceBar, 112.dp) { onText("$text ") }
-            KeyWide(Icons.AutoMirrored.Rounded.Backspace, 112.dp) { onText(text.dropLast(1)) }
-            if (onVoice != null) KeyWide(Icons.Rounded.Mic, 112.dp, onVoice)
+        Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+            KeyWide(Icons.Rounded.SpaceBar, key * 2 + gap, key, "Space") { onText("$text ") }
+            KeyWide(Icons.AutoMirrored.Rounded.Backspace, key * 2 + gap, key, "Delete") { onText(text.dropLast(1)) }
+            if (onVoice != null) KeyWide(Icons.Rounded.Mic, key * 2 + gap, key, "Voice search", onVoice)
         }
     }
 }
 
 @Composable
-private fun KeyWide(icon: androidx.compose.ui.graphics.vector.ImageVector, w: androidx.compose.ui.unit.Dp, onClick: () -> Unit) {
+private fun KeyWide(icon: androidx.compose.ui.graphics.vector.ImageVector, w: androidx.compose.ui.unit.Dp, h: androidx.compose.ui.unit.Dp, label: String, onClick: () -> Unit) {
     val pal = LocalPalette.current
-    TvSurface(onClick, Modifier.width(w).height(52.dp), shape = RoundedCornerShape(12.dp), color = pal.card, focusColor = Color.White, scale = 1.08f, glow = false) { f ->
+    TvSurface(onClick, Modifier.width(w).height(h), shape = RoundedCornerShape(12.dp), color = pal.card, focusColor = Color.White, scale = 1.08f, glow = false, label = label) { f ->
         Icon(icon, null, tint = if (f) Color(0xFF0A0C14) else pal.text, modifier = Modifier.align(Alignment.Center).size(24.dp))
     }
 }
@@ -326,15 +335,19 @@ fun SearchScreen(entry: FocusRequester) {
     }
     val voice = remember { Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM).putExtra(RecognizerIntent.EXTRA_PROMPT, "Say a game") }
     val canVoice = remember { voice.resolveActivity(ctx.packageManager) != null }
-    Row(Modifier.fillMaxSize().background(pal.bg).padding(start = RailWidth + 52.dp, top = 48.dp)) {
-        Column(Modifier.width(420.dp)) {
-            Text("Search", style = MaterialTheme.typography.displayMedium, color = pal.text)
-            Spacer(Modifier.height(16.dp))
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize().background(pal.bg)) {
+    // The keys are sized to fit the screen's height, so the bottom row (space, delete, voice) is always on screen.
+    val keySize = ((maxHeight - 40.dp - 56.dp - 12.dp - 58.dp - 14.dp - 30.dp - 8.dp * 6) / 7).coerceIn(36.dp, 52.dp)
+    Row(Modifier.fillMaxSize().padding(start = RailWidth + 52.dp, top = 40.dp)) {
+        Column(Modifier.width(420.dp).verticalScroll(rememberScrollState())) {
+            Text("Search", style = MaterialTheme.typography.displaySmall, color = pal.text)
+            Spacer(Modifier.height(12.dp))
             Box(Modifier.width(400.dp).height(58.dp).background(pal.card, RoundedCornerShape(14.dp)).padding(horizontal = 18.dp), contentAlignment = Alignment.CenterStart) {
                 Text(q.ifBlank { "Type a title, system or genre" }, color = if (q.isBlank()) pal.faint else pal.text, style = MaterialTheme.typography.headlineSmall, maxLines = 1)
             }
-            Spacer(Modifier.height(18.dp))
-            Keyboard(q, { q = it }, entry = entry, onVoice = if (canVoice) ({ (ctx as? Activity)?.startActivityForResult(voice, VoiceSearch.REQ) }) else null)
+            Spacer(Modifier.height(14.dp))
+            Keyboard(q, { q = it }, entry = entry, onVoice = if (canVoice) ({ (ctx as? Activity)?.startActivityForResult(voice, VoiceSearch.REQ) }) else null, key = keySize)
+            Spacer(Modifier.height(30.dp))
         }
         Spacer(Modifier.width(36.dp))
         Column(Modifier.weight(1f)) {
@@ -352,6 +365,7 @@ fun SearchScreen(entry: FocusRequester) {
                 }
             }
         }
+    }
     }
 }
 

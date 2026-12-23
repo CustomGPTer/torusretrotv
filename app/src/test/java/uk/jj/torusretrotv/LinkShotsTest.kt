@@ -52,7 +52,7 @@ class LinkShotsTest {
             Source("n1", SourceKind.NETWORK, "smb://192.168.1.20/Games", "Games on 192.168.1.20", games = 1288, user = "jon"),
             Source("inbox", SourceKind.PHONE, "/inbox", "Sent from phone", games = 6)), games))
         for ((g, f) in games.zip(listOf("snes", "md", "ps1"))) {
-            val file = Covers.file(g, Covers.Kind.SNAP); file.parentFile?.mkdirs()
+            val file = Covers.file(g, Covers.Kind.SNAP)!!; file.parentFile?.mkdirs()
             javaClass.getResourceAsStream("/frames/$f.png")!!.use { i -> val b = BitmapFactory.decodeStream(i); file.outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) } }
         }
     }

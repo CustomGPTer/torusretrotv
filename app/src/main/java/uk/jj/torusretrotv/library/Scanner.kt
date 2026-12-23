@@ -14,6 +14,7 @@ import java.security.MessageDigest
 import java.util.zip.CRC32
 import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
+import uk.jj.torusretrotv.emu.Content
 
 /** A file or folder in a source: on a USB stick through Android's document access, or a plain path. */
 sealed class Node {
@@ -32,13 +33,13 @@ sealed class Node {
         override fun children(): List<Node> {
             val kids = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId)
             val out = ArrayList<Node>()
-            runCatching {
-                c.contentResolver.query(kids, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                    DocumentsContract.Document.COLUMN_SIZE, DocumentsContract.Document.COLUMN_MIME_TYPE), null, null, null)?.use { cur ->
-                    while (cur.moveToNext()) {
-                        val dir = cur.getString(3) == DocumentsContract.Document.MIME_TYPE_DIR
-                        out += Doc(c, tree, cur.getString(0), cur.getString(1) ?: "", if (cur.isNull(2)) 0 else cur.getLong(2), dir)
-                    }
+            // A folder that can't be read is an error, not an empty folder (so the games known in it aren't dropped).
+            val cur = c.contentResolver.query(kids, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_SIZE, DocumentsContract.Document.COLUMN_MIME_TYPE), null, null, null) ?: throw java.io.IOException("Couldn't read the folder")
+            cur.use {
+                while (it.moveToNext()) {
+                    val dir = it.getString(3) == DocumentsContract.Document.MIME_TYPE_DIR
+                    out += Doc(c, tree, it.getString(0), it.getString(1) ?: "", if (it.isNull(2)) 0 else it.getLong(2), dir)
                 }
             }
             return out
@@ -55,7 +56,7 @@ sealed class Node {
         override val size: Long get() = file.length()
         override val isDir: Boolean get() = file.isDirectory
         override val location: String get() = file.absolutePath
-        override fun children(): List<Node> = file.listFiles()?.map { Plain(it) } ?: emptyList()
+        override fun children(): List<Node> = (file.listFiles() ?: throw java.io.IOException("Couldn't read ${file.name}")).map { Plain(it) }
         override fun open(): InputStream = FileInputStream(file)
         override fun bytes(): Bytes = FileBytes(RandomAccessFile(file, "r"))
     }
@@ -96,18 +97,23 @@ object Scanner {
     private val discPattern = Regex("\\((?:Disc|Disk|CD)\\s*(\\d+)(?:\\s*of\\s*\\d+)?\\)", RegexOption.IGNORE_CASE)
     private val skipDirs = setOf("android", "lost.dir", ".thumbnails", "\$recycle.bin", "system volume information", ".trashes", "dcim", "music", "movies")
 
-    suspend fun scan(c: Context, source: Source, overrides: Map<String, String>, progress: (ScanState) -> Unit): List<Game>? = withContext(Dispatchers.IO) {
+    /** What a scan found. [complete] is false when a folder or file couldn't be read: then nothing known should be dropped. */
+    data class Result(val games: List<Game>, val complete: Boolean, val skipped: Int)
+
+    suspend fun scan(c: Context, source: Source, overrides: Map<String, String>, progress: (ScanState) -> Unit): Result? = withContext(Dispatchers.IO) {
         val root = Node.root(c, source.location) ?: return@withContext null
         val files = ArrayList<Pair<Node, String>>() // node, folder path
+        var complete = true
+        var skipped = 0
         fun walk(n: Node, path: String, depth: Int) {
             if (depth > MAX_DEPTH) return
-            val kids = n.children()
+            val kids = try { n.children() } catch (e: Exception) { complete = false; return }
             progress(ScanState(true, source.label, path.ifBlank { "/" }, 0, files.size))
             for (k in kids) {
                 if (k.name.startsWith(".")) continue
                 if (k.isDir) { if (k.name.lowercase() !in skipDirs) walk(k, "$path/${k.name}", depth + 1) }
                 else if (BiosFiles.isBiosName(k.name)) runCatching { BiosFiles.offer(k) }
-                else if (k.ext in Systems.allExtensions || k.ext == "cue" || k.ext == "m3u") files += k to path
+                else if (k.ext in Systems.allExtensions || k.ext == "cue" || k.ext == "m3u" || k.ext == "ccd") files += k to path
             }
         }
         walk(root, "", 0)
@@ -116,40 +122,58 @@ object Scanner {
         val claimed = HashSet<String>()
         for ((n, path) in files) if (n.ext == "cue" || n.ext == "m3u" || n.ext == "ccd") {
             runCatching { n.open().bufferedReader().use { it.readText() } }.getOrNull()?.let { text ->
-                val refs = if (n.ext == "cue") Regex("FILE\\s+\"?([^\"\\n]+?)\"?\\s+\\w+\\s*$", RegexOption.MULTILINE).findAll(text).map { it.groupValues[1].trim() }.toList()
-                           else text.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
-                refs.forEach { claimed += "$path/${it.substringAfterLast('/').substringAfterLast('\\')}".lowercase() }
-                if (n.ext == "ccd") claimed += "$path/${n.name.substringBeforeLast('.')}.img".lowercase()
+                val refs = when (n.ext) { "cue" -> Content.cueFiles(text); "m3u" -> Content.m3uFiles(text); else -> emptyList() }
+                refs.forEach { claimed += "$path/${it.replace('\\', '/')}".lowercase().let { p -> Content.normalise(p) } }
+                if (n.ext == "ccd") { val base = n.name.substringBeforeLast('.'); listOf("img", "sub").forEach { claimed += "$path/$base.$it".lowercase() } }
             }
         }
 
         val byPath = files.associate { (n, path) -> "$path/${n.name}".lowercase() to n }
-        val out = ArrayList<Game>()
+        val out = ArrayList<Pair<Game, String>>()
         var checked = 0
         for ((n, path) in files) {
             checked++
             if ("$path/${n.name}".lowercase() in claimed) continue
-            progress(ScanState(true, source.label, path.ifBlank { "/" }, out.size, checked))
-            val g = runCatching { identify(n, source, overrides) { name -> byPath["$path/$name".lowercase()] } }.getOrNull() ?: continue
-            out += g
+            progress(ScanState(true, source.label, path.ifBlank { "/" }, out.size, checked, skipped = skipped))
+            val g = try { identify(n, source, overrides) { name -> byPath[Content.normalise("$path/${name.replace('\\', '/')}".lowercase())] } }
+                catch (e: Exception) { complete = false; skipped++; null } ?: continue
+            out += g to path
         }
-        mergeDiscs(out)
+        Result(uniqueIds(mergeDiscs(out), source.id), complete, skipped)
     }
 
-    /** Puts "(Disc 1)", "(Disc 2)"... of the same game into one entry. */
-    private fun mergeDiscs(games: List<Game>): List<Game> {
-        val (multi, single) = games.partition { discPattern.containsMatchIn(it.fileName) && it.system in setOf("ps1", "amiga") }
-        val merged = multi.groupBy { it.system + "|" + discPattern.replace(it.fileName.substringBeforeLast('.'), "").trim().lowercase() }.values.map { set ->
-            val ordered = set.sortedBy { discPattern.find(it.fileName)?.groupValues?.get(1)?.toIntOrNull() ?: 99 }
+    /** The identity a game is given: by its content (system and CRC) where known, else by where it is. */
+    fun idFor(source: String, system: String, crc: String, location: String): String =
+        id(source, if (crc.isNotEmpty() && system != UNSORTED) "$system:$crc" else location)
+
+    /**
+     * Two entries must never share an identity (they'd share saves, and the screens need each to be distinct). When
+     * two files give the same one, the first keeps it and the others are told apart by where they are.
+     */
+    private fun uniqueIds(games: List<Game>, source: String): List<Game> {
+        val seen = HashSet<String>()
+        return games.sortedBy { it.location }.map { g ->
+            if (seen.add(g.id)) g else { val alt = id(source, "dup:" + g.location); seen.add(alt); g.copy(id = alt) }
+        }
+    }
+
+    /** Puts "(Disc 1)", "(Disc 2)"... of the same game, in the same folder, into one entry. */
+    private fun mergeDiscs(games: List<Pair<Game, String>>): List<Game> {
+        val (multi, single) = games.partition { (g, _) -> discPattern.containsMatchIn(g.fileName) && g.system in setOf("ps1", "amiga") }
+        val merged = multi.groupBy { (g, folder) -> folder.lowercase() + "|" + g.system + "|" + discPattern.replace(g.fileName.substringBeforeLast('.'), "").trim().lowercase() }.values.flatMap { set ->
+            val ordered = set.map { it.first }.sortedBy { discPattern.find(it.fileName)?.groupValues?.get(1)?.toIntOrNull() ?: 99 }
+            val numbers = ordered.map { discPattern.find(it.fileName)?.groupValues?.get(1)?.toIntOrNull() }
+            // The same disc number twice means two different copies sit together: keep them apart rather than guess.
+            if (numbers.toSet().size != numbers.size) return@flatMap ordered
             val first = ordered.first()
-            first.copy(
+            listOf(first.copy(
                 title = discPattern.replace(first.title, "").trim(),
                 fullName = discPattern.replace(first.fullName, "").replace(Regex("\\s+"), " ").trim(),
                 discs = ordered.map { it.location },
                 size = ordered.sumOf { it.size },
-            )
+            ))
         }
-        return single + merged
+        return single.map { it.first } + merged
     }
 
     private fun identify(n: Node, source: Source, overrides: Map<String, String>, sibling: (String) -> Node?): Game? {
@@ -158,11 +182,13 @@ object Scanner {
         var crc = ""
         var inner = n.name
         var size = n.size
-        if (ext == "7z" && n is Node.Plain) {
-            // A 7z lists its files (and their CRCs) in its header, so only that is read.
-            val entry = SevenZ.first(n.file) { it.substringAfterLast('.', "").lowercase() in Systems.allExtensions - "zip" - "7z" }
+        /** The start of the game file inside an archive, so its system can be read from it rather than guessed. */
+        var head: Bytes? = null
+        if (ext == "7z") {
+            // A 7z lists its files (and their CRCs) in its header, so only that is read (from any kind of source).
+            val entry = runCatching { n.bytes().use { b -> SevenZ.first(BytesChannel(b)) { it.substringAfterLast('.', "").lowercase() in Systems.allExtensions - "zip" - "7z" } } }.getOrNull()
             if (entry != null) {
-                inner = entry.first; crc = entry.second; size = entry.third
+                inner = entry.name; crc = entry.crc; size = entry.size; head = entry.head?.let { MemBytes(it, entry.size) }
                 ext = inner.substringAfterLast('.', "").lowercase()
                 location = n.location + "#" + inner
             }
@@ -173,9 +199,12 @@ object Scanner {
             inner = entry.first; crc = entry.second; size = entry.third
             ext = inner.substringAfterLast('.', "").lowercase()
             location = n.location + "#" + inner
+            if (Systems.all.count { ext in it.extensions } > 1 || ext == "bin") head = runCatching { zipHead(n, inner) }.getOrNull()?.let { MemBytes(it, size) }
         }
+        // A zipped cue sheet's CRC is the sheet's, not the disc's: it can't tell two discs apart, so it isn't used as identity.
+        if (ZipPick.needsAll(inner) && n.ext in setOf("zip", "7z")) crc = ""
         val forced = overrides[location]?.let { Systems.of(it) }
-        val system: GameSystem? = forced ?: pickSystem(n, ext, inner)
+        val system: GameSystem? = forced ?: pickSystem(n, ext, inner, head)
         var serial = ""
         if (system != null && crc.isEmpty() && n.ext != "zip" && n.ext != "7z") {
             when (system.media) {
@@ -185,15 +214,23 @@ object Scanner {
             if (serial.isEmpty() && n.size <= CRC_LIMIT && system.id != "psp" && system.id != "ps1") crc = crc(n, system.id)
         }
         if (system == null) {
-            return Game(id = id(source.id, location), system = UNSORTED, title = Titles.clean(inner), fullName = inner.substringBeforeLast('.'),
+            return Game(id = idFor(source.id, UNSORTED, crc, location), system = UNSORTED, title = Titles.clean(inner), fullName = inner.substringBeforeLast('.'),
                 location = location, source = source.id, size = size, fileName = inner, crc = crc)
         }
         val db = (if (crc.isNotEmpty()) GameDb.byCrc(system.id, crc) else null)
             ?: (if (serial.isNotEmpty()) GameDb.bySerial(system.id, serial) else null)
             ?: GameDb.byName(system.id, inner)
-        val base = Game(id = id(source.id, if (crc.isNotEmpty()) "${system.id}:$crc" else location), system = system.id, title = "", fullName = "",
+        val base = Game(id = idFor(source.id, system.id, crc, location), system = system.id, title = "", fullName = "",
             location = location, source = source.id, size = size, fileName = inner, crc = crc, serial = serial)
         return describe(base, system, db)
+    }
+
+    /** The first part (up to 1 MiB) of one file inside a zip, for telling which system it's for. */
+    private fun zipHead(n: Node, entry: String, limit: Int = 1 shl 20): ByteArray? {
+        fun take(i: java.io.InputStream): ByteArray { val out = java.io.ByteArrayOutputStream(); val buf = ByteArray(64 * 1024)
+            while (out.size() < limit) { val r = i.read(buf, 0, minOf(buf.size, limit - out.size())); if (r < 0) break; out.write(buf, 0, r) }; return out.toByteArray() }
+        if (n is Node.Plain) ZipFile(n.file).use { z -> val e = z.entries().asSequence().firstOrNull { it.name.substringAfterLast('/') == entry } ?: return null; return z.getInputStream(e).use(::take) }
+        ZipInputStream(n.open()).use { z -> while (true) { val e = z.nextEntry ?: return null; if (e.name.substringAfterLast('/') == entry) return take(z) } }
     }
 
     /** Fills in names and details from the catalogue entry, or from the file name when the game isn't listed. */
@@ -238,32 +275,39 @@ object Scanner {
         }.getOrNull()
     }
 
-    /** The system for a file type, reading the file where the type is shared between systems. */
-    private fun pickSystem(n: Node, ext: String, name: String): GameSystem? {
+    /**
+     * The system for a file type, reading the file where the type is shared between systems. For a game inside an
+     * archive, [head] is the start of the game itself (never the archive's own bytes). If it still can't be told, null:
+     * the game goes to Unsorted and the player picks, rather than it being sent to the wrong engine.
+     */
+    private fun pickSystem(n: Node, ext: String, name: String, head: Bytes?): GameSystem? {
         val owners = Systems.all.filter { ext in it.extensions }
+        val archived = n.ext == "zip" || n.ext == "7z"
+        fun <T> content(f: (Bytes) -> T): T? = if (archived) head?.let { runCatching { f(it) }.getOrNull() } else runCatching { n.bytes().use(f) }.getOrNull()
         if (owners.size == 1) {
             val s = owners.first()
             // A .gb that only works in colour goes with the Game Boy Color games.
-            if (s.id == "gb" && n.ext != "zip") runCatching { n.bytes().use { b -> if ((b.read(0x143, 1).firstOrNull()?.toInt() ?: 0) and 0xFF == 0xC0) return Systems.GBC } }
-            if (s.id == "md" && ext == "bin") return if (looksMegaDrive(n)) Systems.MD else null
+            if (s.id == "gb" && !archived) runCatching { n.bytes().use { b -> if ((b.read(0x143, 1).firstOrNull()?.toInt() ?: 0) and 0xFF == 0xC0) return Systems.GBC } }
+            if (s.id == "md" && ext == "bin") return if (content(::looksMegaDrive) == true) Systems.MD else null
             return s
         }
-        if (n.ext == "zip") return owners.firstOrNull()
-        return runCatching {
-            n.bytes().use { b ->
-                when (ext) {
-                    "iso", "chd" -> if (ext == "chd") chdSystem(b) else isoSystem(ImageSectors(b))
-                    "pbp" -> if (Sfo.fromPbp(b)["CATEGORY"] == "ME") Systems.PS1 else Systems.PSP
-                    "img", "ccd" -> Systems.PS1
-                    else -> owners.firstOrNull()
-                }
+        if (ext == "m3u") {
+            // A playlist goes with what it lists: floppy images for the Amiga, discs for the PlayStation.
+            val text = if (archived) null else runCatching { n.open().bufferedReader().use { it.readText() } }.getOrNull()
+            val exts = text?.let { Content.m3uFiles(it).map { f -> f.substringAfterLast('.', "").lowercase() } } ?: emptyList()
+            return when { exts.any { it in Systems.AMIGA.extensions } -> Systems.AMIGA; exts.isNotEmpty() -> Systems.PS1; else -> null }
+        }
+        return content { b ->
+            when (ext) {
+                "iso", "chd" -> if (ext == "chd") chdSystem(b) else isoSystem(ImageSectors(b))
+                "pbp" -> if (Sfo.fromPbp(b)["CATEGORY"] == "ME") Systems.PS1 else Systems.PSP
+                "img", "ccd" -> Systems.PS1
+                else -> null
             }
-        }.getOrNull()
+        }
     }
 
-    private fun looksMegaDrive(n: Node): Boolean = runCatching {
-        n.bytes().use { b -> val h = String(b.read(0x100, 16), Charsets.US_ASCII); h.startsWith("SEGA") || h.contains("SEGA") }
-    }.getOrDefault(false)
+    private fun looksMegaDrive(b: Bytes): Boolean = runCatching { val h = String(b.read(0x100, 16), Charsets.US_ASCII); h.startsWith("SEGA") || h.contains("SEGA") }.getOrDefault(false)
 
     private fun isoSystem(r: SectorReader): GameSystem? {
         val iso = Iso9660(r)
@@ -366,20 +410,37 @@ object ZipPick {
 
 /** .7z game archives: the file list (with CRCs) and unpacking one file. */
 object SevenZ {
-    fun first(f: File, want: (String) -> Boolean): Triple<String, String, Long>? = runCatching {
-        org.apache.commons.compress.archivers.sevenz.SevenZFile.builder().setFile(f).get().use { z ->
+    data class Entry(val name: String, val crc: String, val size: Long, val head: ByteArray?)
+
+    /** The game file listed in a 7z (from a file or any random-access source), its CRC and the start of it. */
+    fun first(ch: java.nio.channels.SeekableByteChannel, want: (String) -> Boolean): Entry? = runCatching {
+        org.apache.commons.compress.archivers.sevenz.SevenZFile.builder().setSeekableByteChannel(ch).get().use { z ->
             val best = z.entries.filter { !it.isDirectory && want(it.name) }.minByOrNull { ZipPick.rank(it.name) } ?: return@use null
-            // Some archives don't store the checksum: work it out for cartridge-sized games.
-            val crc = if (best.hasCrc) "%08X".format(best.crcValue) else if (best.size in 1..(64L shl 20)) {
-                val c = java.util.zip.CRC32(); val buf = ByteArray(1 shl 16)
-                z.getInputStream(best).use { i -> while (true) { val r = i.read(buf); if (r < 0) break; c.update(buf, 0, r) } }
-                "%08X".format(c.value)
-            } else ""
-            Triple(best.name.substringAfterLast('/'), crc, best.size)
+            val shared = best.name.substringAfterLast('.', "").lowercase().let { e -> Systems.all.count { e in it.extensions } > 1 || e == "bin" }
+            var crc = if (best.hasCrc) "%08X".format(best.crcValue) else ""
+            var head: ByteArray? = null
+            // Some archives don't store the checksum (work it out for cartridge-sized games); shared file types need a look inside.
+            if ((crc.isEmpty() && best.size in 1..(64L shl 20)) || shared) {
+                val c = java.util.zip.CRC32(); val buf = ByteArray(1 shl 16); val h = java.io.ByteArrayOutputStream()
+                z.getInputStream(best).use { i -> while (true) { val r = i.read(buf); if (r < 0) break
+                    if (h.size() < (1 shl 20)) h.write(buf, 0, minOf(r, (1 shl 20) - h.size()))
+                    if (crc.isNotEmpty() && h.size() >= (1 shl 20)) break
+                    c.update(buf, 0, r) } }
+                if (crc.isEmpty() && best.size in 1..(64L shl 20)) crc = "%08X".format(c.value)
+                head = h.toByteArray()
+            }
+            Entry(best.name.substringAfterLast('/'), crc, best.size, head)
         }
     }.getOrNull()
 
-    /** Unpacks [entry] (or, when it's a cue sheet or playlist, every file) from [f] into [dir]. Returns the entry's file. */
+    fun first(f: File, want: (String) -> Boolean): Triple<String, String, Long>? =
+        java.nio.file.Files.newByteChannel(f.toPath()).use { ch -> first(ch, want)?.let { Triple(it.name, it.crc, it.size) } }
+
+    /**
+     * Unpacks [entry] (or, when it's a cue sheet or playlist, every file, keeping the archive's folders) from [f]
+     * into [dir]. Each file is written to a temporary name and checked against its listed size before it's used.
+     * Returns the entry's file.
+     */
     fun extract(f: File, entry: String?, dir: File, progress: (Float, String) -> Unit): File {
         org.apache.commons.compress.archivers.sevenz.SevenZFile.builder().setFile(f).get().use { z ->
             val files = z.entries.filter { !it.isDirectory }
@@ -388,28 +449,59 @@ object SevenZ {
                 ?: error("The game isn't in its 7z archive any more.")
             val name = target.name.substringAfterLast('/')
             val all = ZipPick.needsAll(name)
+            fun out(n: String) = File(dir, if (all) Content.safeRel(n) else n.substringAfterLast('/'))
             val total = if (all) files.sumOf { it.size } else target.size
             var done = 0L; var last = 0L
             // Entries have to be read in order; ones not wanted are skipped.
             var e = z.nextEntry
             while (e != null) {
-                val n = e.name.substringAfterLast('/')
                 if (!e.isDirectory && (e === target || e.name == target.name || all)) {
-                    val out = File(dir, n); val tmp = File(dir, "$n.part")
-                    tmp.outputStream().use { o ->
+                    val o = out(e.name); o.parentFile?.mkdirs(); val tmp = File(o.path + ".part"); var wrote = 0L
+                    tmp.outputStream().use { os ->
                         val buf = ByteArray(1 shl 20)
                         while (true) {
                             val r = z.read(buf); if (r < 0) break
-                            o.write(buf, 0, r); done += r
+                            os.write(buf, 0, r); done += r; wrote += r
                             if (total > 0 && done - last > (2 shl 20)) { last = done; progress((done.toFloat() / total).coerceIn(0f, 1f), name) }
                         }
                     }
-                    out.delete(); tmp.renameTo(out)
+                    if (e.size >= 0 && wrote != e.size) { tmp.delete(); error("${e.name.substringAfterLast('/')} didn't unpack in full.") }
+                    o.delete(); if (!tmp.renameTo(o)) { tmp.delete(); error("The game couldn't be unpacked. Check the TV's free space.") }
                     if (!all) break
                 }
                 e = z.nextEntry
             }
-            return File(dir, name).takeIf { it.isFile } ?: error("The game couldn't be unpacked from its 7z archive.")
+            return out(target.name).takeIf { it.isFile } ?: error("The game couldn't be unpacked from its 7z archive.")
         }
     }
+}
+
+/** A random-access source (a document or a network file) as a read-only channel, for reading archives in place. */
+class BytesChannel(private val b: Bytes) : java.nio.channels.SeekableByteChannel {
+    private var pos = 0L
+    private var open = true
+    override fun read(dst: java.nio.ByteBuffer): Int {
+        if (pos >= b.length) return -1
+        val got = b.read(pos, minOf(dst.remaining(), 1 shl 20))
+        if (got.isEmpty()) return -1
+        dst.put(got); pos += got.size; return got.size
+    }
+    override fun write(src: java.nio.ByteBuffer): Int = throw java.nio.channels.NonWritableChannelException()
+    override fun position(): Long = pos
+    override fun position(newPosition: Long): java.nio.channels.SeekableByteChannel { pos = newPosition; return this }
+    override fun size(): Long = b.length
+    override fun truncate(size: Long): java.nio.channels.SeekableByteChannel = throw java.nio.channels.NonWritableChannelException()
+    override fun isOpen(): Boolean = open
+    override fun close() { open = false }
+}
+
+/** The first part of a file held in memory; reads past it come back empty. */
+class MemBytes(private val data: ByteArray, private val fullLength: Long) : Bytes {
+    override val length: Long get() = fullLength
+    override fun read(at: Long, n: Int): ByteArray {
+        if (at < 0 || at >= data.size) return ByteArray(0)
+        val len = minOf(n.toLong(), data.size - at).toInt()
+        return data.copyOfRange(at.toInt(), at.toInt() + len)
+    }
+    override fun close() {}
 }

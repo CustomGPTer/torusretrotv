@@ -77,7 +77,13 @@ import uk.jj.torusretrotv.ui.theme.LocalPalette
 import uk.jj.torusretrotv.ui.theme.Outfit
 
 /** A row on the home screen. */
-data class Shelf(val key: String, val title: String, val games: List<Game>, val wide: Boolean = false, val system: String? = null, val more: Route? = null)
+data class Shelf(val key: String, val title: String, val games: List<Game>, val wide: Boolean = false, val system: String? = null, val more: Route? = null, val total: Int = games.size)
+
+/**
+ * Games listed for more than one player on a system that has more than one controller port. (Handheld link-cable
+ * games and the like need two machines, so they aren't offered here; the catalogue's count can include taking turns.)
+ */
+fun multiplayer(g: Game): Boolean = g.players >= 2 && (g.gameSystem?.maxPlayers ?: 1) >= 2
 
 /** Builds the home screen's rows from the library and the current profile. */
 fun shelves(titles: List<Title>, maxPerRow: Int = 24): List<Shelf> {
@@ -85,18 +91,19 @@ fun shelves(titles: List<Title>, maxPerRow: Int = 24): List<Shelf> {
     val byId = titles.associateBy { it.id }
     val all = titles.map { it.main }
     val out = ArrayList<Shelf>()
-    val cont = p.recent.mapNotNull { id -> byId[id]?.main ?: Library.game(id) }.filter { it.system != Scanner.UNSORTED }
+    // History and favourites only bring back games this profile may see (a profile made Kids later doesn't get old ones back).
+    val cont = p.recent.mapNotNull { id -> byId[id]?.main ?: Library.visibleGame(id) }.filter { it.system != Scanner.UNSORTED }
     if (cont.isNotEmpty()) out += Shelf("continue", "Continue playing", cont.take(12), wide = true)
-    val favs = p.favourites.mapNotNull { byId[it]?.main ?: Library.game(it) }
+    val favs = p.favourites.mapNotNull { byId[it]?.main ?: Library.visibleGame(it) }
     if (favs.isNotEmpty()) out += Shelf("favs", "Favourites", favs.take(maxPerRow), more = Route.Collection("favs", "Favourites"))
     val recentAdd = all.filter { it.system != Scanner.UNSORTED }.sortedByDescending { it.added }.take(maxPerRow)
     if (recentAdd.size >= 6 && titles.size > 12) out += Shelf("added", "Recently added", recentAdd, more = Route.Collection("added", "Recently added"))
     for (s in Systems.all) {
         val games = all.filter { it.system == s.id }
-        if (games.isNotEmpty()) out += Shelf("sys:${s.id}", s.name, games.take(maxPerRow), system = s.id, more = Route.System(s.id))
+        if (games.isNotEmpty()) out += Shelf("sys:${s.id}", s.name, games.take(maxPerRow), system = s.id, more = Route.System(s.id), total = games.size)
     }
-    val multi = all.filter { it.players >= 2 }
-    if (multi.size >= 6) out += Shelf("multi", "Play together", multi.shuffled(java.util.Random(7)).take(maxPerRow), more = Route.Collection("multi", "Play together"))
+    val multi = all.filter(::multiplayer)
+    if (multi.size >= 6) out += Shelf("multi", "More than one player", multi.shuffled(java.util.Random(7)).take(maxPerRow), more = Route.Collection("multi", "More than one player"))
     for ((label, test) in listOf("The 1980s" to { y: Int -> y in 1980..1989 }, "The 1990s" to { y: Int -> y in 1990..1999 }, "The 2000s" to { y: Int -> y in 2000..2009 })) {
         val d = all.filter { it.year.toIntOrNull()?.let(test) == true }
         if (d.size >= 8) out += Shelf("decade:$label", label, d.shuffled(java.util.Random(label.hashCode().toLong())).take(maxPerRow), more = Route.Collection("decade:$label", label))
@@ -147,7 +154,7 @@ fun ShelfRow(shelf: Shelf, entry: FocusRequester?, onHero: (Game) -> Unit) {
         Row(Modifier.padding(start = start, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             shelf.system?.let { Systems.of(it) }?.let { SystemChip(it, big = true); Spacer(Modifier.width(12.dp)) }
             Text(shelf.title, style = MaterialTheme.typography.headlineSmall, color = pal.text)
-            if (shelf.system != null) { Spacer(Modifier.width(10.dp)); Text("${shelf.games.size}", style = MaterialTheme.typography.titleMedium, color = pal.faint) }
+            if (shelf.system != null) { Spacer(Modifier.width(10.dp)); Text("${shelf.total}", style = MaterialTheme.typography.titleMedium, color = pal.faint) }
         }
         val lead = with(LocalDensity.current) { start.toPx() }
         val trail = with(LocalDensity.current) { 120.dp.toPx() }
@@ -235,7 +242,7 @@ fun HeroInfo(g: Game?, modifier: Modifier) {
             Spacer(Modifier.height(10.dp))
             Text(game.title, style = MaterialTheme.typography.displayMedium, color = pal.text, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 52.sp)
             Spacer(Modifier.height(10.dp))
-            val meta = listOf(game.genre, Fmt.players(game.players), game.publisher.ifBlank { game.developer }, game.region).filter { it.isNotBlank() }
+            val meta = listOf(game.genre, Fmt.players(game.players, game.gameSystem?.maxPlayers), game.publisher.ifBlank { game.developer }, game.region).filter { it.isNotBlank() }
             if (meta.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { meta.take(4).forEach { Tag(it, bg = Color.White.copy(alpha = 0.12f), fg = pal.text) } }
             Spacer(Modifier.height(12.dp))
             val played = prof.playSeconds[game.id] ?: 0
@@ -261,11 +268,13 @@ fun Welcome(entry: FocusRequester) {
             Spacer(Modifier.height(6.dp))
             Text("Let's bring your games in", style = MaterialTheme.typography.displayMedium, color = pal.text)
             Spacer(Modifier.height(10.dp))
-            Text("Plug in a USB stick with your games on it. Torus Retro TV finds every game, works out which system it's for, names it and lays it all out here. Nothing is copied and nothing leaves the TV.",
+            Text("Plug in a USB stick with your games on it. Torus Retro TV finds every game, works out which system it's for, names it and lays it all out here. Games are played where they are; zipped and network games are unpacked into the TV's own storage first. If Download covers is on, only a game's catalogue name is sent to fetch its picture (you can switch that off in Settings).",
                 style = MaterialTheme.typography.bodyLarge, color = pal.muted, modifier = Modifier.width(760.dp))
             Spacer(Modifier.height(26.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                PillButton("Add a USB drive", Icons.Rounded.ArrowForward, { Nav.switch(Tab.ADD) }, primary = true, requester = entry)
+                // Kids profiles can't add games: a grown-up does that from their own profile.
+                if (!Store.profile.kids) PillButton("Add a USB drive", Icons.Rounded.ArrowForward, { Nav.switch(Tab.ADD) }, primary = true, requester = entry)
+                else Text("Ask a grown-up to add games from their profile.", style = MaterialTheme.typography.titleLarge, color = pal.text)
             }
             Spacer(Modifier.height(40.dp))
             Text("PLAYS GAMES FROM", style = MaterialTheme.typography.labelMedium, color = pal.faint, letterSpacing = 3.sp)

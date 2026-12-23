@@ -18,8 +18,8 @@ android {
         applicationId = "uk.jj.torusretrotv"
         minSdk = 28
         targetSdk = 36
-        versionCode = 8
-        versionName = "1.0.4"
+        versionCode = 9
+        versionName = "1.0.5"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         buildConfigField("String", "SITE_PAGE", "\"https://torusapps.com/torusretrotv/\"")
         externalNativeBuild { cmake { arguments += listOf("-DANDROID_STL=c++_static"); cppFlags += listOf("-std=c++17") } }
@@ -34,12 +34,11 @@ android {
                 storePassword = ks.getProperty("storePassword")
                 keyAlias = ks.getProperty("keyAlias")
                 keyPassword = ks.getProperty("keyPassword")
-                // Same signature format as every earlier release: APK Signature Schemes v2 and v3.
-                enableV1Signing = false
-                enableV2Signing = true
-                enableV3Signing = true
-                enableV4Signing = false
             }
+            // Same signature format as every earlier release (v2 + v3, no v1).
+            enableV1Signing = false
+            enableV2Signing = true
+            enableV3Signing = true
         }
     }
 

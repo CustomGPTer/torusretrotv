@@ -24,6 +24,7 @@ static int __android_log_print(int prio, const char* tag, const char* fmt, ...) 
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
 #include <zlib.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -76,10 +77,36 @@ retro_system_av_info av{};
 bool loaded = false;
 bool gameLoaded = false;
 retro_keyboard_event_t keyboardCb = nullptr;
-retro_disk_control_callback diskCb{};
-retro_disk_control_ext_callback diskExt{};
-bool haveDisk = false, haveDiskExt = false;
+// Disc control: engines offer the original interface or the extended one; both are kept in one table.
+struct Disk {
+    retro_set_eject_state_t set_eject_state = nullptr;
+    retro_get_eject_state_t get_eject_state = nullptr;
+    retro_get_image_index_t get_image_index = nullptr;
+    retro_set_image_index_t set_image_index = nullptr;
+    retro_get_num_images_t get_num_images = nullptr;
+} disk;
+bool haveDisk = false;
+template <typename T> void takeDisk(const T& c) {
+    disk.set_eject_state = c.set_eject_state; disk.get_eject_state = c.get_eject_state; disk.get_image_index = c.get_image_index;
+    disk.set_image_index = c.set_image_index; disk.get_num_images = c.get_num_images; haveDisk = true;
+}
+// Controller types the engine offers per port (from SET_CONTROLLER_INFO), and the one Kotlin asked for by name.
+std::vector<std::vector<std::pair<std::string, unsigned>>> portTypes;
+std::string deviceHint;
 unsigned rotation = 0;
+double displayHz = 60.0;
+
+// Messages from the engine (or the host) for the player, collected until Kotlin picks them up.
+std::mutex msgLock;
+std::deque<std::string> messages;
+std::string lastMessage;
+void post(const std::string& m) {
+    if (m.empty()) return;
+    std::lock_guard<std::mutex> g(msgLock);
+    if (m == lastMessage) return;   // the same notice over and over isn't news
+    lastMessage = m;
+    if (messages.size() < 8) messages.push_back(m);
+}
 std::string gamePath;
 std::vector<uint8_t> gameData;
 
@@ -88,6 +115,8 @@ std::atomic<uint32_t> buttons[4];
 std::atomic<int16_t> axes[4][4];   // lx, ly, rx, ry
 std::atomic<int> pointerX{0}, pointerY{0};
 std::atomic<bool> pointerDown{false};
+constexpr unsigned KEYS = RETROK_LAST;
+std::atomic<bool> keyDown[KEYS];
 
 // ------------------------------------------------------------------ video
 struct HW {
@@ -122,10 +151,13 @@ double srcRate = 44100;
 double resamplePos = 0;
 float prevL = 0, prevR = 0;
 std::atomic<bool> muted{false};
+std::atomic<bool> flushAudio{false};   // drop what's queued (new timeline: reset, restore, rewind)
+std::atomic<bool> audioBroken{false};  // the output stream failed or the route changed; reopen on the GL thread
 bool discardAudio = false;
+void dropQueuedAudio() { flushAudio.store(true); resamplePos = 0; prevL = prevR = 0; }
 
 // ------------------------------------------------------------------ timing
-double acc = 0;
+double acc = 0, ffAcc = 0, rwAcc = 0;
 std::chrono::steady_clock::time_point lastTick;
 bool paused = false;
 int ffSpeed = 1;
@@ -133,6 +165,8 @@ bool rewinding = false;
 bool runAhead = false;
 std::vector<uint8_t> pendingState; // a saved game waiting for the engine to finish starting
 int pendingTries = 0;
+// What happened to the last load: 0 nothing pending, 1 applied, 2 still waiting, -1 the engine refused it.
+std::atomic<int> loadResult{0};
 
 // ------------------------------------------------------------------ rewind
 struct Rewind {
@@ -150,7 +184,6 @@ void log_cb(enum retro_log_level level, const char* fmt, ...) {
     __android_log_print(level >= RETRO_LOG_ERROR ? ANDROID_LOG_ERROR : ANDROID_LOG_INFO, coreName.c_str(), "%s", buf);
 }
 
-bool rumble_cb(unsigned, enum retro_rumble_effect, uint16_t) { return true; }
 
 uintptr_t hw_get_fb() { return hw.fbo; }
 retro_proc_address_t hw_get_proc(const char* sym) { return (retro_proc_address_t)eglGetProcAddress(sym); }
@@ -180,8 +213,8 @@ bool environment(unsigned cmd, void* data) {
     if (!data) {
         // Engines sometimes ask "do you support this?" or clear an interface by passing nothing.
         switch (cmd) {
-            case RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE: haveDisk = false; return true;
-            case RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE: haveDiskExt = false; return true;
+            case RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE:
+            case RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE: haveDisk = false; disk = Disk{}; return true;
             case RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK: keyboardCb = nullptr; return true;
             case RETRO_ENVIRONMENT_GET_INPUT_BITMASKS:
             case RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME:
@@ -249,19 +282,35 @@ bool environment(unsigned cmd, void* data) {
         }
         case RETRO_ENVIRONMENT_SET_ROTATION: rotation = *(unsigned*)data; return true;
         case RETRO_ENVIRONMENT_GET_LANGUAGE: *(unsigned*)data = RETRO_LANGUAGE_ENGLISH; return true;
-        case RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE: ((retro_rumble_interface*)data)->set_rumble_state = rumble_cb; return true;
+        case RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE: return false; // no vibration is driven, so don't say there is
         case RETRO_ENVIRONMENT_GET_INPUT_BITMASKS: return true;
         case RETRO_ENVIRONMENT_GET_INPUT_DEVICE_CAPABILITIES: *(uint64_t*)data = (1 << RETRO_DEVICE_JOYPAD) | (1 << RETRO_DEVICE_ANALOG) | (1 << RETRO_DEVICE_KEYBOARD) | (1 << RETRO_DEVICE_POINTER); return true;
         case RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE: *(int*)data = 3; return true;
         case RETRO_ENVIRONMENT_GET_FASTFORWARDING: *(bool*)data = ffSpeed > 1; return true;
-        case RETRO_ENVIRONMENT_GET_TARGET_REFRESH_RATE: *(float*)data = 60.0f; return true;
+        case RETRO_ENVIRONMENT_GET_TARGET_REFRESH_RATE: *(float*)data = (float)displayHz; return true;
         case RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK: keyboardCb = ((retro_keyboard_callback*)data)->callback; return true;
-        case RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE: diskCb = *(retro_disk_control_callback*)data; haveDisk = true; return true;
+        case RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE: takeDisk(*(retro_disk_control_callback*)data); return true;
         case RETRO_ENVIRONMENT_GET_DISK_CONTROL_INTERFACE_VERSION: *(unsigned*)data = 1; return true;
-        case RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE: diskExt = *(retro_disk_control_ext_callback*)data; haveDiskExt = true; return true;
+        case RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE: takeDisk(*(retro_disk_control_ext_callback*)data); return true;
+        case RETRO_ENVIRONMENT_SET_CONTROLLER_INFO: {
+            portTypes.clear();
+            for (auto* p = (const retro_controller_info*)data; p && p->types; p++) {
+                std::vector<std::pair<std::string, unsigned>> t;
+                for (unsigned i = 0; i < p->num_types; i++) t.emplace_back(p->types[i].desc ? p->types[i].desc : "", p->types[i].id);
+                portTypes.push_back(std::move(t));
+            }
+            return true;
+        }
+        case RETRO_ENVIRONMENT_SET_MESSAGE: { auto* m = (const retro_message*)data; if (m->msg) post(m->msg); return true; }
+        case RETRO_ENVIRONMENT_SET_MESSAGE_EXT: {
+            auto* m = (const retro_message_ext*)data;
+            // Progress bars and debug chatter aren't for the player; notices and warnings are.
+            if (m->msg && m->type != RETRO_MESSAGE_TYPE_PROGRESS && m->level >= RETRO_LOG_WARN && m->target != RETRO_MESSAGE_TARGET_LOG) post(m->msg);
+            return true;
+        }
+        case RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION: *(unsigned*)data = 1; return true;
         case RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME:
         case RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS:
-        case RETRO_ENVIRONMENT_SET_CONTROLLER_INFO:
         case RETRO_ENVIRONMENT_SET_MEMORY_MAPS:
         case RETRO_ENVIRONMENT_SET_SUBSYSTEM_INFO:
         case RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS:
@@ -269,10 +318,7 @@ bool environment(unsigned cmd, void* data) {
         case RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS:
         case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY:
         case RETRO_ENVIRONMENT_SET_MINIMUM_AUDIO_LATENCY:
-        case RETRO_ENVIRONMENT_SET_MESSAGE:
-        case RETRO_ENVIRONMENT_SET_MESSAGE_EXT:
             return true;
-        case RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION: *(unsigned*)data = 0; return true;
         case RETRO_ENVIRONMENT_GET_USERNAME: *(const char**)data = "Player"; return true;
         default: return false;
     }
@@ -355,6 +401,7 @@ void audio_sample(int16_t l, int16_t r) { int16_t s[2] = {l, r}; pushAudio(s, 1)
 aaudio_data_callback_result_t audioOut(AAudioStream*, void*, void* audioData, int32_t numFrames) {
     auto* out = (float*)audioData;
     int64_t tail = rTail.load(), head = rHead.load();
+    if (flushAudio.exchange(false)) tail = head;
     for (int32_t i = 0; i < numFrames; i++) {
         if (tail < head && !muted.load()) { size_t at = (size_t)(tail % RING) * 2; out[i * 2] = ring[at]; out[i * 2 + 1] = ring[at + 1]; tail++; }
         else { out[i * 2] = 0; out[i * 2 + 1] = 0; }
@@ -374,8 +421,11 @@ void startAudio() {
     AAudioStreamBuilder_setUsage(b, AAUDIO_USAGE_GAME);
     AAudioStreamBuilder_setContentType(b, AAUDIO_CONTENT_TYPE_MUSIC);
     AAudioStreamBuilder_setDataCallback(b, audioOut, nullptr);
-    if (AAudioStreamBuilder_openStream(b, &stream) == AAUDIO_OK) AAudioStream_requestStart(stream);
-    else stream = nullptr;
+    // A disconnected output (HDMI, Bluetooth) or a failed start: reopen from the GL thread, never from the callback.
+    AAudioStreamBuilder_setErrorCallback(b, [](AAudioStream*, void*, aaudio_result_t) { audioBroken.store(true); }, nullptr);
+    if (AAudioStreamBuilder_openStream(b, &stream) == AAUDIO_OK) {
+        if (AAudioStream_requestStart(stream) != AAUDIO_OK) { AAudioStream_close(stream); stream = nullptr; audioBroken.store(true); }
+    } else { stream = nullptr; audioBroken.store(true); }
     AAudioStreamBuilder_delete(b);
 }
 
@@ -385,7 +435,7 @@ std::atomic<int64_t> audioFramesOut{0};
 void startAudio() {}
 void stopAudio() {}
 /** Desktop: pretend a sound card took everything that was queued. */
-void drainAudio() { int64_t h = rHead.load(); audioFramesOut += h - rTail.load(); rTail.store(h); }
+void drainAudio() { int64_t h = rHead.load(); if (flushAudio.exchange(false)) rTail.store(h); audioFramesOut += h - rTail.load(); rTail.store(h); }
 #endif
 
 // ------------------------------------------------------------------ input callbacks
@@ -402,6 +452,8 @@ int16_t input_state(unsigned port, unsigned device, unsigned index, unsigned id)
             }
             if (index > 1 || id > 1) return 0;
             return axes[port][index * 2 + id].load();
+        case RETRO_DEVICE_KEYBOARD:
+            return id < KEYS && keyDown[id].load() ? 1 : 0;
         case RETRO_DEVICE_POINTER:
             if (port != 0) return 0;
             if (id == RETRO_DEVICE_ID_POINTER_X) return (int16_t)pointerX.load();
@@ -414,16 +466,19 @@ int16_t input_state(unsigned port, unsigned device, unsigned index, unsigned id)
 
 // ------------------------------------------------------------------ drawing
 const char* VS = R"(attribute vec2 aPos; attribute vec2 aUv; varying vec2 vUv; void main(){ vUv = aUv; gl_Position = vec4(aPos, 0.0, 1.0); })";
-const char* FS_PLAIN = R"(precision mediump float; varying vec2 vUv; uniform sampler2D uTex; void main(){ gl_FragColor = vec4(texture2D(uTex, vUv).rgb, 1.0); })";
+// Every look keeps its samples inside the picture (uLo..uHi, half a texel in from the edge), so smoothing never
+// picks up stale pixels from the unused part of the texture after the game's resolution shrinks.
+const char* FS_PLAIN = R"(precision mediump float; varying vec2 vUv; uniform sampler2D uTex; uniform vec2 uLo; uniform vec2 uHi;
+void main(){ gl_FragColor = vec4(texture2D(uTex, clamp(vUv, uLo, uHi)).rgb, 1.0); })";
 // TV: sharp-bilinear source sampling, soft scanlines that bloom with brightness, an RGB mask and a slight vignette.
-const char* FS_CRT = R"(precision highp float; varying vec2 vUv; uniform sampler2D uTex; uniform vec2 uSrc; uniform vec2 uTex2; uniform vec2 uOut;
+const char* FS_CRT = R"(precision highp float; varying vec2 vUv; uniform sampler2D uTex; uniform vec2 uSrc; uniform vec2 uTex2; uniform vec2 uOut; uniform vec2 uLo; uniform vec2 uHi;
 void main(){
-  vec2 px = vUv * uTex2;                                  // position in source pixels
+  vec2 px = clamp(vUv, uLo, uHi) * uTex2;                 // position in source pixels
   vec2 scale = max(floor(uOut / uSrc), vec2(1.0));
   vec2 fr = fract(px); vec2 base = floor(px);
   vec2 region = 0.5 / scale; vec2 f = clamp((fr - (0.5 - region)) / (2.0 * region), 0.0, 1.0);
-  vec3 c = texture2D(uTex, (base + 0.5 + vec2(f.x, 0.5) - 0.5) / uTex2).rgb;
-  vec3 c2 = texture2D(uTex, (base + 0.5 + vec2(f.x, 1.5) - 0.5) / uTex2).rgb;
+  vec3 c = texture2D(uTex, clamp((base + 0.5 + vec2(f.x, 0.5) - 0.5) / uTex2, uLo, uHi)).rgb;
+  vec3 c2 = texture2D(uTex, clamp((base + 0.5 + vec2(f.x, 1.5) - 0.5) / uTex2, uLo, uHi)).rgb;
   float y = fr.y; c = mix(c, c2, smoothstep(0.75, 1.0, y) * 0.35);
   float lum = dot(c, vec3(0.3, 0.6, 0.1));
   float width = mix(0.45, 0.22, lum);
@@ -436,9 +491,9 @@ void main(){
   gl_FragColor = vec4(pow(c, vec3(0.95)) * 1.08, 1.0);
 })";
 // Handheld: each pixel a slightly rounded cell with a thin dark gap, like the real screens.
-const char* FS_LCD = R"(precision highp float; varying vec2 vUv; uniform sampler2D uTex; uniform vec2 uSrc; uniform vec2 uTex2; uniform vec2 uOut;
+const char* FS_LCD = R"(precision highp float; varying vec2 vUv; uniform sampler2D uTex; uniform vec2 uSrc; uniform vec2 uTex2; uniform vec2 uOut; uniform vec2 uLo; uniform vec2 uHi;
 void main(){
-  vec2 px = vUv * uTex2; vec2 fr = fract(px);
+  vec2 px = clamp(vUv, uLo, uHi) * uTex2; vec2 fr = fract(px);
   vec3 c = texture2D(uTex, (floor(px) + 0.5) / uTex2).rgb;
   vec2 cellPx = uOut / uSrc;
   float gap = cellPx.x > 3.0 ? 0.11 : 0.0;
@@ -482,9 +537,15 @@ void draw() {
     float u1 = frameW / tw, v1 = frameH / th;
     bool flip = frameFromHw && hw.cb.bottom_left_origin;
     float vTop = flip ? v1 : 0.0f, vBot = flip ? 0.0f : v1;
-    float quad[16] = { -sx, -sy, 0, vBot,  sx, -sy, u1, vBot,  -sx, sy, 0, vTop,  sx, sy, u1, vTop };
+    // Texture corners in screen order (bottom-left, bottom-right, top-left, top-right), turned for engines that
+    // ask for the picture rotated (libretro: 90 degree steps anticlockwise).
+    float uv[4][2] = { {0, vBot}, {u1, vBot}, {0, vTop}, {u1, vTop} };
+    static const int turn[4][4] = { {0, 1, 2, 3}, {2, 0, 3, 1}, {3, 2, 1, 0}, {1, 3, 0, 2} };
+    const int* t = turn[rotation & 3];
+    float quad[16] = { -sx, -sy, uv[t[0]][0], uv[t[0]][1],  sx, -sy, uv[t[1]][0], uv[t[1]][1],
+                       -sx, sy, uv[t[2]][0], uv[t[2]][1],   sx, sy, uv[t[3]][0], uv[t[3]][1] };
     int mode = look;
-    if (mode == 2 && (h / (float)frameH) < 2.0f) mode = 1; // too few screen pixels for scanlines
+    if (mode == 2 && (((rotation & 1) ? w : h) / (float)frameH) < 2.0f) mode = 1; // too few screen pixels for scanlines
     GLuint p = prog[mode];
     glUseProgram(p);
     glActiveTexture(GL_TEXTURE0);
@@ -495,7 +556,9 @@ void draw() {
     glUniform1i(glGetUniformLocation(p, "uTex"), 0);
     glUniform2f(glGetUniformLocation(p, "uSrc"), (float)frameW, (float)frameH);
     glUniform2f(glGetUniformLocation(p, "uTex2"), tw, th);
-    glUniform2f(glGetUniformLocation(p, "uOut"), w, h);
+    glUniform2f(glGetUniformLocation(p, "uOut"), (rotation & 1) ? h : w, (rotation & 1) ? w : h);
+    glUniform2f(glGetUniformLocation(p, "uLo"), 0.5f / tw, 0.5f / th);
+    glUniform2f(glGetUniformLocation(p, "uHi"), ((float)frameW - 0.5f) / tw, ((float)frameH - 0.5f) / th);
     glBindBuffer(GL_ARRAY_BUFFER, vbo);
     glBufferData(GL_ARRAY_BUFFER, sizeof quad, quad, GL_STREAM_DRAW);
     glEnableVertexAttribArray(0); glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 16, (void*)0);
@@ -506,40 +569,53 @@ void draw() {
 }
 
 // ------------------------------------------------------------------ rewind
+void clearRewind() { rw.frames.clear(); rw.current.clear(); rw.current.shrink_to_fit(); rw.bytes = 0; rw.counter = 0; }
+
+// Scratch buffers reused every capture, so working memory stays at a few states however long the session.
+std::vector<uint8_t> rwNow, rwDelta, rwZip;
+
 void rewindCapture() {
     if (!rw.enabled || !core.serialize_size) return;
     if (++rw.counter < rw.interval) return;
     rw.counter = 0;
     size_t n = core.serialize_size();
     if (!n) return;
-    std::vector<uint8_t> now(n);
-    if (!core.serialize(now.data(), n)) return;
+    rwNow.resize(n);
+    if (!core.serialize(rwNow.data(), n)) return;
     if (rw.current.size() == n) {
         // store the previous state as a compressed difference from the new one
-        std::vector<uint8_t> delta(n);
-        for (size_t i = 0; i < n; i++) delta[i] = rw.current[i] ^ now[i];
+        rwDelta.resize(n);
+        for (size_t i = 0; i < n; i++) rwDelta[i] = rw.current[i] ^ rwNow[i];
         uLongf zlen = compressBound(n);
-        std::vector<uint8_t> z(zlen + 8);
-        memcpy(z.data(), &n, sizeof(size_t));
-        if (compress2(z.data() + sizeof(size_t), &zlen, delta.data(), n, 1) == Z_OK) {
-            z.resize(zlen + sizeof(size_t));
-            rw.bytes += z.size();
+        rwZip.resize(zlen + sizeof(size_t));
+        memcpy(rwZip.data(), &n, sizeof(size_t));
+        if (compress2(rwZip.data() + sizeof(size_t), &zlen, rwDelta.data(), n, 1) == Z_OK) {
+            // A block exactly the compressed size, so what's counted is what's really held.
+            std::vector<uint8_t> z(rwZip.begin(), rwZip.begin() + (long)(zlen + sizeof(size_t)));
+            rw.bytes += z.capacity();
             rw.frames.push_back(std::move(z));
-            while (rw.bytes > rw.cap && !rw.frames.empty()) { rw.bytes -= rw.frames.front().size(); rw.frames.pop_front(); }
+            while (rw.bytes > rw.cap && !rw.frames.empty()) { rw.bytes -= rw.frames.front().capacity(); rw.frames.pop_front(); }
         }
+    } else if (!rw.current.empty()) {
+        // The state changed size (a different mode or game): older history can't be applied any more.
+        rw.frames.clear(); rw.bytes = 0;
     }
-    rw.current.swap(now);
+    if (rw.current.size() != n) { rw.current.assign(rwNow.begin(), rwNow.end()); rw.current.shrink_to_fit(); }
+    else rw.current.swap(rwNow);
 }
 
+/** One stored state back. False when there's nothing left, or the engine refused it (then history is dropped). */
 bool rewindStep() {
     if (rw.frames.empty() || rw.current.empty()) return false;
-    auto z = std::move(rw.frames.back()); rw.frames.pop_back(); rw.bytes -= z.size();
+    auto z = std::move(rw.frames.back()); rw.frames.pop_back(); rw.bytes -= z.capacity();
     size_t n; memcpy(&n, z.data(), sizeof(size_t));
-    if (n != rw.current.size()) return false;
-    std::vector<uint8_t> delta(n); uLongf dl = n;
-    if (uncompress(delta.data(), &dl, z.data() + sizeof(size_t), z.size() - sizeof(size_t)) != Z_OK) return false;
-    for (size_t i = 0; i < n; i++) rw.current[i] ^= delta[i];
-    core.unserialize(rw.current.data(), n);
+    if (n != rw.current.size()) { clearRewind(); return false; }
+    std::vector<uint8_t> back(rw.current);
+    rwDelta.resize(n); uLongf dl = n;
+    if (uncompress(rwDelta.data(), &dl, z.data() + sizeof(size_t), z.size() - sizeof(size_t)) != Z_OK || dl != n) { clearRewind(); return false; }
+    for (size_t i = 0; i < n; i++) back[i] ^= rwDelta[i];
+    if (!core.unserialize(back.data(), n)) { clearRewind(); post("Rewind stopped: this moment couldn't be restored."); return false; }
+    rw.current.swap(back);
     return true;
 }
 
@@ -553,7 +629,11 @@ void runFrame() {
         if (n && st.size() != n) st.resize(n);
         if (n && core.serialize(st.data(), n)) {
             discardAudio = true; core.run(); discardAudio = false;
-            core.unserialize(st.data(), n);
+            if (!core.unserialize(st.data(), n)) {
+                // Going back failed, so the game is now a frame ahead of itself: stop doing this for this game.
+                runAhead = false;
+                post("Low-latency mode is off for this game: it can't step back reliably.");
+            }
         }
     } else core.run();
 }
@@ -619,7 +699,15 @@ std::string load(const std::string& path) {
     gameLoaded = true;
     core.get_system_av_info(&av);
     srcRate = av.timing.sample_rate > 0 ? av.timing.sample_rate : 44100;
-    for (unsigned p = 0; p < 4; p++) core.set_controller_port_device(p, RETRO_DEVICE_JOYPAD);
+    // Each port gets the controller type asked for by name (a DualShock for PlayStation analogue games), if offered.
+    for (unsigned p = 0; p < 4; p++) {
+        unsigned dev = RETRO_DEVICE_JOYPAD;
+        if (!deviceHint.empty() && p < portTypes.size()) for (auto& t : portTypes[p]) {
+            std::string d = t.first; for (auto& ch : d) ch = (char)tolower(ch);
+            if (d.find(deviceHint) != std::string::npos) { dev = t.second; break; }
+        }
+        core.set_controller_port_device(p, dev);
+    }
     if (hw.on) {
         makeHwFbo(std::max(av.geometry.max_width, 640u), std::max(av.geometry.max_height, 480u));
         if (hw.cb.context_reset) hw.cb.context_reset();
@@ -633,23 +721,36 @@ std::string load(const std::string& path) {
 void step(double dt) {
     if (!gameLoaded) { draw(); return; }
     if (dt > 0.25) dt = 0.25;
+    if (audioBroken.exchange(false)) { stopAudio(); startAudio(); }
     if (!pendingState.empty()) {
-        if (core.unserialize(pendingState.data(), pendingState.size()) || --pendingTries <= 0) { pendingState.clear(); pendingState.shrink_to_fit(); }
+        if (core.unserialize(pendingState.data(), pendingState.size())) { pendingState.clear(); pendingState.shrink_to_fit(); loadResult.store(1); dropQueuedAudio(); }
+        else if (--pendingTries <= 0) { pendingState.clear(); pendingState.shrink_to_fit(); loadResult.store(-1); }
     }
     if (!paused) {
         double fps = av.timing.fps > 1 ? av.timing.fps : 60.0;
         if (rewinding) {
-            // One stored state back per refresh (states are two frames apart), then one frame to show it: about normal speed backwards.
-            if (rewindStep()) { discardAudio = true; core.run(); discardAudio = false; }
-            acc = 0;
+            // By the clock, not the display: states are [interval] frames apart, so that many frames' time per step.
+            rwAcc += dt * fps / rw.interval;
+            int steps = std::min((int)rwAcc, 2); rwAcc -= steps; if (rwAcc > 2) rwAcc = 0;
+            bool any = false;
+            for (int i = 0; i < steps; i++) any |= rewindStep();
+            if (any) { discardAudio = true; core.run(); discardAudio = false; }
+            acc = 0; ffAcc = 0;
+        } else if (ffSpeed > 1) {
+            // Fast-forward runs [ffSpeed] times the game's own rate whatever the TV refreshes at, with a cap per refresh.
+            ffAcc += dt * fps * ffSpeed;
+            int n = (int)ffAcc; int cap = ffSpeed * 3;
+            if (n > cap) { n = cap; ffAcc = 0; } else ffAcc -= n;
+            for (int i = 0; i < n; i++) { runFrame(); rewindCapture(); }
+            acc = 0; rwAcc = 0;
         } else {
             acc += dt * fps;
             int n = (int)acc;
-            // Displays a touch faster or slower than the game: allow a frame either way, never a burst.
-            if (n > 2) { n = 2; acc = 0; }
-            acc -= n;
-            if (ffSpeed > 1) n = ffSpeed;
+            // Displays a touch faster or slower than the game: allow a frame either way, never a burst. After a stall,
+            // what couldn't be caught up is dropped (keeping the remainder never below zero, so the next frame still runs).
+            if (n > 2) { n = 2; acc = 0; } else acc -= n;
             for (int i = 0; i < n; i++) { runFrame(); rewindCapture(); }
+            ffAcc = 0; rwAcc = 0;
         }
     }
     draw();
@@ -668,15 +769,31 @@ void frame() {
 
 void setButtons(int port, int mask) { if (port >= 0 && port < 4) buttons[port].store((uint32_t)mask); }
 void setAxis(int port, int axis, int value) { if (port >= 0 && port < 4 && axis >= 0 && axis < 4) axes[port][axis].store((int16_t)value); }
-void key(bool down, int retroKey, int ch, int mods) { if (keyboardCb) keyboardCb(down, (unsigned)retroKey, (uint32_t)ch, (uint16_t)mods); }
+/** A typing key: kept as held (for engines that poll the keyboard) and passed on (for engines that listen). */
+void key(bool down, int retroKey, int ch, int mods) {
+    if (retroKey > 0 && (unsigned)retroKey < KEYS) keyDown[retroKey].store(down);
+    if (keyboardCb) keyboardCb(down, (unsigned)retroKey, (uint32_t)ch, (uint16_t)mods);
+}
+/** Lets go of every typing key still held (focus lost, pause menu, Home). */
+void releaseKeys() {
+    for (unsigned k = 1; k < KEYS; k++) if (keyDown[k].exchange(false) && keyboardCb) keyboardCb(false, k, 0, 0);
+}
 void setPaused(bool p) { paused = p; muted.store(p); if (!p) lastTick = std::chrono::steady_clock::now(); }
-void setFastForward(int speed) { ffSpeed = speed < 1 ? 1 : speed; }
-void setRewinding(bool r) { rewinding = r && rw.enabled; }
+void setFastForward(int speed) { ffSpeed = speed < 1 ? 1 : speed; ffAcc = 0; }
+void setRewinding(bool r) { bool now = r && rw.enabled; if (now != rewinding) dropQueuedAudio(); rewinding = now; rwAcc = 0; }
+void setDisplayRate(double hz) { if (hz > 20 && hz < 400) displayHz = hz; }
+void setDeviceHint(const std::string& h) { deviceHint = h; }
 void configure(int lk, bool rewind, bool ahead, float aspect) {
     look = lk; userAspect = aspect; runAhead = ahead;
-    if (rw.enabled != rewind) { rw.enabled = rewind; rw.frames.clear(); rw.current.clear(); rw.bytes = 0; }
+    if (rw.enabled != rewind) { rw.enabled = rewind; clearRewind(); }
 }
-void reset() { if (gameLoaded) core.reset(); }
+/** Restart: a new timeline, so nothing from the old one (a waiting restore, rewind history, queued sound) carries over. */
+void reset() {
+    if (!gameLoaded) return;
+    pendingState.clear(); pendingState.shrink_to_fit(); loadResult.store(0);
+    core.reset();
+    clearRewind(); dropQueuedAudio();
+}
 
 bool saveState(std::vector<uint8_t>& out) {
     if (!gameLoaded) return false;
@@ -686,34 +803,49 @@ bool saveState(std::vector<uint8_t>& out) {
     return core.serialize(out.data(), n);
 }
 
-bool loadState(const uint8_t* data, size_t n) {
-    if (!gameLoaded) return false;
+/**
+ * Puts a saved game in. 1 = in, -1 = the engine refused it, 2 = waiting for the engine to finish starting (watch [loadResult]).
+ * A new load always replaces one still waiting, so an older choice can never land on top of a newer one.
+ */
+int loadState(const uint8_t* data, size_t n) {
+    if (!gameLoaded) return -1;
+    pendingState.clear(); pendingState.shrink_to_fit(); loadResult.store(0);
     // A frame first, so engines that clear their buffers when a game opens are fully up before the state goes in.
     if (!haveFrame) { discardAudio = true; core.run(); discardAudio = false; }
     bool ok = core.unserialize(data, n);
-    rw.frames.clear(); rw.current.clear(); rw.bytes = 0;
-    if (!ok && !haveFrame) {
+    if (ok) { clearRewind(); dropQueuedAudio(); loadResult.store(1); return 1; }
+    if (!haveFrame) {
         // Some engines (PSP) finish starting the game over the first few seconds; try again each frame until then.
         pendingState.assign(data, data + n); pendingTries = 600;
-        return true;
+        loadResult.store(2);
+        return 2;
     }
-    return ok;
+    loadResult.store(-1);
+    return -1;
 }
 
-bool getSram(std::vector<uint8_t>& out) {
+bool getMemory(unsigned id, std::vector<uint8_t>& out) {
     if (!gameLoaded) return false;
-    void* d = core.get_memory_data(RETRO_MEMORY_SAVE_RAM); size_t n = core.get_memory_size(RETRO_MEMORY_SAVE_RAM);
+    void* d = core.get_memory_data(id); size_t n = core.get_memory_size(id);
     if (!d || !n) return false;
     out.assign((uint8_t*)d, (uint8_t*)d + n);
     return true;
 }
+bool getSram(std::vector<uint8_t>& out) { return getMemory(RETRO_MEMORY_SAVE_RAM, out); }
 
-void setSram(const uint8_t* data, size_t len) {
-    if (!gameLoaded) return;
-    void* d = core.get_memory_data(RETRO_MEMORY_SAVE_RAM); size_t n = core.get_memory_size(RETRO_MEMORY_SAVE_RAM);
-    if (!d || !n) return;
-    memcpy(d, data, std::min(n, len));
+/**
+ * Puts saved memory back (in-game saves, a cartridge's clock). 1 = in, 0 = this game has none, -1 = refused:
+ * shorter than the game's memory (a cut-off file), which is never loaded part-way.
+ */
+int setMemory(unsigned id, const uint8_t* data, size_t len) {
+    if (!gameLoaded) return 0;
+    void* d = core.get_memory_data(id); size_t n = core.get_memory_size(id);
+    if (!d || !n) return 0;
+    if (len < n) return -1;
+    memcpy(d, data, n);
+    return 1;
 }
+int setSram(const uint8_t* data, size_t len) { return setMemory(RETRO_MEMORY_SAVE_RAM, data, len); }
 
 /** The picture on screen now as ARGB pixels. */
 bool screenshot(std::vector<uint32_t>& out, unsigned& w, unsigned& h) {
@@ -729,20 +861,38 @@ bool screenshot(std::vector<uint32_t>& out, unsigned& w, unsigned& h) {
         if (lastFrame.size() < px.size()) return false;
         std::copy(lastFrame.begin(), lastFrame.begin() + px.size(), px.begin());
     }
-    out.resize(px.size());
-    for (size_t i = 0; i < px.size(); i++) { uint32_t c = px[i]; out[i] = 0xFF000000u | ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF); }
+    for (auto& c : px) c = 0xFF000000u | ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF);
+    // Pictures (pause menu, save slots) turned the same way as the screen.
+    unsigned r = rotation & 3;
+    if (r == 0) { out.swap(px); return true; }
+    unsigned ow = (r & 1) ? h : w, oh = (r & 1) ? w : h;
+    out.assign((size_t)ow * oh, 0);
+    for (unsigned y = 0; y < h; y++) for (unsigned x = 0; x < w; x++) {
+        unsigned nx, ny;
+        if (r == 1) { nx = y; ny = w - 1 - x; }            // 90 anticlockwise
+        else if (r == 2) { nx = w - 1 - x; ny = h - 1 - y; }
+        else { nx = h - 1 - y; ny = x; }                    // 270 anticlockwise
+        out[(size_t)ny * ow + nx] = px[(size_t)y * w + x];
+    }
+    w = ow; h = oh;
     return true;
 }
 
-int discCount() { return haveDisk && diskCb.get_num_images ? (int)diskCb.get_num_images() : 0; }
-int discIndex() { return haveDisk && diskCb.get_image_index ? (int)diskCb.get_image_index() : 0; }
+int discCount() { return haveDisk && disk.get_num_images ? (int)disk.get_num_images() : 0; }
+int discIndex() { return haveDisk && disk.get_image_index ? (int)disk.get_image_index() : 0; }
+/** Open the tray, swap, close it. Only true when every step worked and the engine reports the disc asked for. */
 bool setDisc(int i) {
-    if (!haveDisk || !diskCb.set_eject_state || !diskCb.set_image_index) return false;
-    diskCb.set_eject_state(true);
-    bool ok = diskCb.set_image_index((unsigned)i);
-    diskCb.set_eject_state(false);
-    return ok;
+    if (!haveDisk || !disk.set_eject_state || !disk.set_image_index) return false;
+    if (disk.get_eject_state && disk.get_eject_state()) { /* already open */ }
+    else if (!disk.set_eject_state(true)) return false;
+    bool swapped = disk.set_image_index((unsigned)i);
+    bool closed = disk.set_eject_state(false);
+    if (!swapped || !closed) return false;
+    return !disk.get_image_index || (int)disk.get_image_index() == i;
 }
+/** The next message for the player, or empty. */
+std::string message() { std::lock_guard<std::mutex> g(msgLock); if (messages.empty()) return ""; auto m = messages.front(); messages.pop_front(); return m; }
+int lastLoad() { return loadResult.load(); }
 double fps() { return av.timing.fps; }
 bool usesGpu() { return hw.on; }
 int64_t audioQueued() { return rHead.load(); }
@@ -763,7 +913,7 @@ jbyteArray bytes(JNIEnv* e, const std::vector<uint8_t>& v) { jbyteArray a = e->N
 std::vector<uint8_t> vec(JNIEnv* e, jbyteArray a) { std::vector<uint8_t> v((size_t)e->GetArrayLength(a)); e->GetByteArrayRegion(a, 0, (jsize)v.size(), (jbyte*)v.data()); return v; }
 }
 #define FN(ret, name) extern "C" JNIEXPORT ret JNICALL Java_uk_jj_torusretrotv_emu_Native_##name
-FN(jint, version)(JNIEnv*, jclass) { return 2; }
+FN(jint, version)(JNIEnv*, jclass) { return 3; }
 FN(jboolean, open)(JNIEnv* e, jclass, jstring core, jstring sys, jstring save, jobjectArray keys, jobjectArray vals) {
     std::map<std::string, std::string> o;
     for (jsize i = 0; i < e->GetArrayLength(keys); i++) o[jstr(e, (jstring)e->GetObjectArrayElement(keys, i))] = jstr(e, (jstring)e->GetObjectArrayElement(vals, i));
@@ -776,15 +926,19 @@ FN(void, frame)(JNIEnv*, jclass) { host::frame(); }
 FN(void, setButtons)(JNIEnv*, jclass, jint p, jint m) { host::setButtons(p, m); }
 FN(void, setAxis)(JNIEnv*, jclass, jint p, jint a, jint v) { host::setAxis(p, a, v); }
 FN(void, key)(JNIEnv*, jclass, jboolean d, jint k, jint c, jint m) { host::key(d, k, c, m); }
+FN(void, releaseKeys)(JNIEnv*, jclass) { host::releaseKeys(); }
 FN(void, setPaused)(JNIEnv*, jclass, jboolean p) { host::setPaused(p); }
 FN(void, setFastForward)(JNIEnv*, jclass, jint s) { host::setFastForward(s); }
 FN(void, setRewinding)(JNIEnv*, jclass, jboolean r) { host::setRewinding(r); }
 FN(void, configure)(JNIEnv*, jclass, jint l, jboolean r, jboolean a, jfloat asp) { host::configure(l, r, a, asp); }
 FN(void, reset)(JNIEnv*, jclass) { host::reset(); }
 FN(jbyteArray, saveState)(JNIEnv* e, jclass) { std::vector<uint8_t> v; return host::saveState(v) ? bytes(e, v) : nullptr; }
-FN(jboolean, loadState)(JNIEnv* e, jclass, jbyteArray a) { if (!a) return JNI_FALSE; auto v = vec(e, a); return host::loadState(v.data(), v.size()); }
+FN(jint, loadState)(JNIEnv* e, jclass, jbyteArray a) { if (!a) return -1; auto v = vec(e, a); return host::loadState(v.data(), v.size()); }
+FN(jint, lastLoad)(JNIEnv*, jclass) { return host::lastLoad(); }
 FN(jbyteArray, getSram)(JNIEnv* e, jclass) { std::vector<uint8_t> v; return host::getSram(v) ? bytes(e, v) : nullptr; }
-FN(void, setSram)(JNIEnv* e, jclass, jbyteArray a) { if (!a) return; auto v = vec(e, a); host::setSram(v.data(), v.size()); }
+FN(jint, setSram)(JNIEnv* e, jclass, jbyteArray a) { if (!a) return 0; auto v = vec(e, a); return host::setSram(v.data(), v.size()); }
+FN(jbyteArray, getMemory)(JNIEnv* e, jclass, jint id) { std::vector<uint8_t> v; return host::getMemory((unsigned)id, v) ? bytes(e, v) : nullptr; }
+FN(jint, setMemory)(JNIEnv* e, jclass, jint id, jbyteArray a) { if (!a) return 0; auto v = vec(e, a); return host::setMemory((unsigned)id, v.data(), v.size()); }
 FN(jintArray, screenshot)(JNIEnv* e, jclass) {
     std::vector<uint32_t> px; unsigned w = 0, h = 0;
     if (!host::screenshot(px, w, h)) return nullptr;
@@ -797,5 +951,8 @@ FN(jint, discCount)(JNIEnv*, jclass) { return host::discCount(); }
 FN(jint, discIndex)(JNIEnv*, jclass) { return host::discIndex(); }
 FN(jboolean, setDisc)(JNIEnv*, jclass, jint i) { return host::setDisc(i); }
 FN(jfloat, fps)(JNIEnv*, jclass) { return (jfloat)host::fps(); }
+FN(void, setDisplayRate)(JNIEnv*, jclass, jfloat hz) { host::setDisplayRate(hz); }
+FN(void, setDeviceHint)(JNIEnv* e, jclass, jstring h) { host::setDeviceHint(jstr(e, h)); }
+FN(jstring, message)(JNIEnv* e, jclass) { auto m = host::message(); return m.empty() ? nullptr : e->NewStringUTF(m.c_str()); }
 FN(void, close)(JNIEnv*, jclass) { host::close(); }
 #endif

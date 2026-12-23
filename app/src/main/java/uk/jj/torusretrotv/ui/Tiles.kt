@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.UsbOff
+import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -120,8 +121,11 @@ fun GameTile(
             }
             if (fav) Icon(Icons.Rounded.Favorite, null, tint = Color(0xFFFF5F8A), modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).size(18.dp))
             if (gone) Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(Icons.Rounded.UsbOff, null, tint = Color.White, modifier = Modifier.size(30.dp))
-                Text("Insert USB", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, fontFamily = Outfit)
+                // What to do depends on where the game lives.
+                val kind = remember(g.source) { Library.data.value.sources.firstOrNull { it.id == g.source }?.kind }
+                Icon(if (kind == uk.jj.torusretrotv.library.SourceKind.NETWORK) Icons.Rounded.CloudOff else Icons.Rounded.UsbOff, null, tint = Color.White, modifier = Modifier.size(30.dp))
+                Text(when (kind) { uk.jj.torusretrotv.library.SourceKind.NETWORK -> "Network folder off"; uk.jj.torusretrotv.library.SourceKind.FOLDER -> "Folder unavailable"; else -> "Insert USB" },
+                    color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, fontFamily = Outfit)
             }
             if (f && !gone) Box(Modifier.align(Alignment.BottomEnd).padding(10.dp).size(38.dp).clip(CircleShape).background(Color.White)) {
                 Icon(Icons.Rounded.PlayArrow, null, tint = Color(0xFF0A0C14), modifier = Modifier.align(Alignment.Center).size(26.dp))

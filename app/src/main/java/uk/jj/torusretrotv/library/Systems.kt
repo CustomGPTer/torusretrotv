@@ -6,7 +6,10 @@ import androidx.compose.ui.graphics.Color
 enum class Media { CARTRIDGE, DISC, HANDHELD, COMPUTER }
 
 /** A firmware file a system can use. [md5] lists the known good dumps. */
-data class Bios(val file: String, val label: String, val md5: Set<String>, val required: Boolean)
+data class Bios(val file: String, val label: String, val md5: Set<String>, val required: Boolean, val size: Long = 0, val folder: String = "") {
+    /** Where the engine looks for it, inside the system folder. */
+    val path: String get() = if (folder.isEmpty()) file else "$folder/$file"
+}
 
 /** How the picture is shown by default: TV consoles get scanlines, handhelds an LCD grid. */
 enum class Look { CRT, LCD, SHARP, SMOOTH }
@@ -43,6 +46,8 @@ object Systems {
         "nes", "NES", "NES", "Nintendo", 1985, Media.CARTRIDGE, setOf("nes", "fds", "unf", "unif"),
         "fceumm", "FCEUmm", "Nintendo - Nintendo Entertainment System",
         Color(0xFFE4343C), Color(0xFF8E96A6), Color(0xFF2B2E36), 4, Look.CRT,
+        // Famicom Disk System games (.fds) need the disk system's own firmware.
+        bios = listOf(Bios("disksys.rom", "Famicom Disk System (for .fds games)", setOf("ca30b50f880eb660a320674ed365ef7a"), false, size = 8192)),
         blurb = "The 8-bit grey box that brought home gaming back to life.",
     )
     val SNES = GameSystem(
@@ -79,6 +84,8 @@ object Systems {
         "n64", "Nintendo 64", "N64", "Nintendo", 1997, Media.CARTRIDGE, setOf("n64", "z64", "v64", "ndd"),
         "mupen", "Mupen64Plus-Next", "Nintendo - Nintendo 64",
         Color(0xFF16A34A), Color(0xFFF5B400), Color(0xFF1D4ED8), 4, Look.SMOOTH,
+        // 64DD disk games (.ndd) need the 64DD's start-up firmware, kept where the engine looks for it.
+        bios = listOf(Bios("IPL.n64", "64DD firmware (for .ndd disk games)", setOf("8d3d9f294b6e174bc7b1d2fd1c727530"), false, size = 4194304, folder = "Mupen64plus")),
         blurb = "Three-dimensional worlds and four pads round one TV.", rewind = false,
     )
     val PS1 = GameSystem(
@@ -86,12 +93,12 @@ object Systems {
         "pcsx", "PCSX ReARMed", "Sony - PlayStation",
         Color(0xFF9AA3B5), Color(0xFF00A3E0), Color(0xFF20242E), 4, Look.CRT,
         bios = listOf(
-            Bios("scph5501.bin", "North America (SCPH-5501)", setOf("490f666e1afb15b7362b406ed1cea246"), false),
-            Bios("scph5502.bin", "Europe (SCPH-5502)", setOf("32736f17079d0b2b7024407c39bd3050"), false),
-            Bios("scph5500.bin", "Japan (SCPH-5500)", setOf("8dd7d5296a650fac7319bce665a6a53c"), false),
-            Bios("scph1001.bin", "North America (SCPH-1001)", setOf("924e392ed05558ffdb115408c263dccf"), false),
-            Bios("scph7001.bin", "North America (SCPH-7001)", setOf("1e68c231d0896b7eadcad1d7d8e76129"), false),
-            Bios("scph101.bin", "PS one (SCPH-101)", setOf("6e3735ff4c7dc899ee98981385f6f3d0"), false),
+            Bios("scph5501.bin", "North America (SCPH-5501)", setOf("490f666e1afb15b7362b406ed1cea246"), false, size = 524288),
+            Bios("scph5502.bin", "Europe (SCPH-5502)", setOf("32736f17079d0b2b7024407c39bd3050"), false, size = 524288),
+            Bios("scph5500.bin", "Japan (SCPH-5500)", setOf("8dd7d5296a650fac7319bce665a6a53c"), false, size = 524288),
+            Bios("scph1001.bin", "North America (SCPH-1001)", setOf("924e392ed05558ffdb115408c263dccf"), false, size = 524288),
+            Bios("scph7001.bin", "North America (SCPH-7001)", setOf("1e68c231d0896b7eadcad1d7d8e76129"), false, size = 524288),
+            Bios("scph101.bin", "PS one (SCPH-101)", setOf("6e3735ff4c7dc899ee98981385f6f3d0"), false, size = 524288),
         ),
         blurb = "Discs, polygons and the soundtrack to the late nineties.",
     )
@@ -108,13 +115,13 @@ object Systems {
         blurb = "Rubber keys, loading screeches and British bedroom coding.",
     )
     val AMIGA = GameSystem(
-        "amiga", "Amiga", "AMIGA", "Commodore", 1985, Media.COMPUTER, setOf("adf", "adz", "dms", "ipf", "hdf", "hdz", "lha", "lhz", "uae"),
+        "amiga", "Amiga", "AMIGA", "Commodore", 1985, Media.COMPUTER, setOf("adf", "adz", "dms", "ipf", "hdf", "hdz", "lha", "lhz", "uae", "m3u"),
         "puae", "PUAE", "Commodore - Amiga",
         Color(0xFFE5303A), Color(0xFFF2F2F2), Color(0xFF1C3FA8), 2, Look.CRT,
         bios = listOf(
-            Bios("kick34005.A500", "Kickstart 1.3 (A500)", setOf("82a21c1890cae844b3df741f2762d48d"), false),
-            Bios("kick40063.A600", "Kickstart 3.1 (A600)", setOf("e40a5dfb3d017ba8779faba30cbd1c8e"), false),
-            Bios("kick40068.A1200", "Kickstart 3.1 (A1200)", setOf("646773759326fbac3b2311fd8c8793ee"), false),
+            Bios("kick34005.A500", "Kickstart 1.3 (A500)", setOf("82a21c1890cae844b3df741f2762d48d"), false, size = 262144),
+            Bios("kick40063.A600", "Kickstart 3.1 (A600)", setOf("e40a5dfb3d017ba8779faba30cbd1c8e"), false, size = 524288),
+            Bios("kick40068.A1200", "Kickstart 3.1 (A1200)", setOf("646773759326fbac3b2311fd8c8793ee"), false, size = 524288),
         ),
         blurb = "The home computer that played like an arcade.",
     )

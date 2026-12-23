@@ -33,10 +33,13 @@ class ScannerTest {
             "Night Castle.iso", "Pocket City.cso", "Pocket City.iso", "Sonic The Hedgehog 2 (World).bin", "mystery.iso", "smb3.zip", "scph5501.bin")
         val sub = File(dir, "Games/Mixed").apply { mkdirs() }
         for (n in names) javaClass.classLoader!!.getResourceAsStream("discs/$n")!!.use { i -> File(sub, n).outputStream().use { i.copyTo(it) } }
+        // Firmware is only accepted at its real size (512 KB for PlayStation); a cut-off copy is set aside.
+        java.io.RandomAccessFile(File(sub, "scph5501.bin"), "rw").use { it.setLength(524288) }
+        File(sub, "scph1001.bin").writeBytes(ByteArray(1000))
     }
 
     private fun scan() = runBlocking {
-        Scanner.scan(ApplicationProvider.getApplicationContext(), Source("t", SourceKind.USB, dir.absolutePath, "Test"), emptyMap()) {}!!
+        Scanner.scan(ApplicationProvider.getApplicationContext(), Source("t", SourceKind.USB, dir.absolutePath, "Test"), emptyMap()) {}!!.games
     }
 
     @Test fun findsEverySystemAndNamesGames() {
@@ -69,6 +72,7 @@ class ScannerTest {
         // Firmware is collected, not listed.
         assertFalse(games.any { it.fileName.startsWith("scph") })
         assertTrue(File(BiosFiles.systemDir(), "scph5501.bin").exists())
+        assertFalse(File(BiosFiles.systemDir(), "scph1001.bin").exists())
     }
 
     @Test fun versionsGroupByRegionPreference() {

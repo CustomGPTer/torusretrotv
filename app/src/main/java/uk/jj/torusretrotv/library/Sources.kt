@@ -22,7 +22,7 @@ import java.io.File
 import java.util.UUID
 
 /** A USB drive (or SD card) the TV can see right now. */
-data class Drive(val label: String, val uuid: String, val path: File?, val volume: StorageVolume?)
+data class Drive(val label: String, val uuid: String, val path: File?, val volume: StorageVolume?, val readOnly: Boolean = false)
 
 /**
  * Getting at games. The TV shows a folder picker where it has one; TVs without one read the stick
@@ -39,10 +39,11 @@ object Sources {
     /** Removable drives currently plugged in. */
     fun drives(c: Context): List<Drive> {
         val sm = c.getSystemService(StorageManager::class.java) ?: return emptyList()
-        return sm.storageVolumes.filter { it.isRemovable && it.state == Environment.MEDIA_MOUNTED }.map { v ->
+        // Read-only cards and drives count too: games are only read, and saves live on the TV.
+        return sm.storageVolumes.filter { it.isRemovable && (it.state == Environment.MEDIA_MOUNTED || it.state == Environment.MEDIA_MOUNTED_READ_ONLY) }.map { v ->
             val uuid = v.uuid ?: ""
             val path = if (Build.VERSION.SDK_INT >= 30) v.directory else File("/storage/$uuid").takeIf { uuid.isNotEmpty() }
-            Drive(v.getDescription(c) ?: "USB drive", uuid, path, v)
+            Drive(v.getDescription(c) ?: "USB drive", uuid, path, v, readOnly = v.state == Environment.MEDIA_MOUNTED_READ_ONLY)
         }
     }
 
@@ -73,7 +74,8 @@ object Sources {
      */
     fun addDrive(a: Activity, d: Drive): Boolean {
         if (canReadDirectly(a) && d.path?.canRead() == true) { add(a, SourceKind.USB, d.path.absolutePath, d.label, d.uuid); return true }
-        if (Build.VERSION.SDK_INT < 30) { a.requestPermissions(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE), ASK_READ); return false }
+        // Android 9 and 10: once storage access is allowed, only this drive is added (not every drive plugged in).
+        if (Build.VERSION.SDK_INT < 30) { uk.jj.torusretrotv.MainActivity.pendingDrive = d.uuid; a.requestPermissions(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE), ASK_READ); return false }
         val pick = pickerIntent(a, d)
         if (pick != null) { a.startActivityForResult(pick, PICK_TREE); return false }
         allFilesIntent(a)?.let { uk.jj.torusretrotv.MainActivity.pendingDrive = d.uuid; a.startActivity(it); return false }
@@ -97,25 +99,78 @@ object Sources {
 
     fun add(c: Context, kind: SourceKind, location: String, label: String, volume: String = "") {
         val existing = Library.data.value.sources.firstOrNull { it.location == location }
-        val s = existing ?: Source(UUID.randomUUID().toString().take(8), kind, location, label, volume)
+        // A folder added before keeps the identity it had, so its games link back to their saves, favourites and history.
+        val s = existing ?: Source(Library.knownSourceId(location) ?: UUID.randomUUID().toString().take(8), kind, location, label, volume)
         Library.addSource(s)
         scanAll(c, only = s.id)
     }
 
-    /** Re-reads sources (all, or one) and refreshes which are reachable. */
+    /** Whether a drive has been added whole (not just one or more folders on it). */
+    fun wholeDriveAdded(d: Drive): Source? = Library.data.value.sources.firstOrNull { s ->
+        s.location == d.path?.absolutePath ||
+            (s.volume == d.uuid && s.location.startsWith("content://") && runCatching { DocumentsContract.getTreeDocumentId(Uri.parse(s.location)).substringAfter(':', "").isBlank() }.getOrDefault(false))
+    }
+
+    /** Folders added from a drive (through the folder picker). */
+    fun foldersOn(d: Drive): List<Source> = Library.data.value.sources.filter { it.volume == d.uuid && it != wholeDriveAdded(d) }
+
+    /** Old readable passwords (from before) are sealed with the key store now, or dropped from disk if it doesn't work. */
+    fun sealOldPasswords() {
+        val old = Library.data.value.sources.filter { uk.jj.torusretrotv.core.Secret.needsResealing(it.secret) }
+        if (old.isEmpty()) return
+        Library.store.update { d -> d.copy(sources = d.sources.map { s ->
+            if (!uk.jj.torusretrotv.core.Secret.needsResealing(s.secret)) s
+            else s.copy(secret = uk.jj.torusretrotv.core.Secret.reseal(s.secret) ?: "")
+        }) }
+        Library.store.flush()
+    }
+
+    private val queued = LinkedHashSet<String>()
+    private var everything = false
+    private var scanning = false
+
+    /**
+     * Re-reads sources (all, or one) and refreshes which are reachable. Scans run one at a time: asking again while one
+     * runs queues the source (asking twice for the same one only runs it once more), so a late result can never
+     * replace a newer one or bring back a source that was removed meanwhile.
+     */
     fun scanAll(c: Context, only: String? = null) {
-        if (job?.isActive == true && only == null) return
         val app = c.applicationContext
+        synchronized(this) {
+            if (only == null) everything = true else queued += only
+            if (scanning) return
+            scanning = true
+        }
         job = scope.launch {
-            refreshOnline(app)
-            val list = Library.data.value.sources.filter { only == null || it.id == only }
-            for (s in list) {
-                if (s.id in Library.offline.value) continue
-                val games = Scanner.scan(app, s, Library.data.value.systemOverrides) { Library.scan.value = it } ?: continue
-                Library.replaceGames(s.id, games, System.currentTimeMillis())
-                Covers.fetch(Library.titles(games, Store.settings.value.region).map { it.main })
+            try {
+                while (true) {
+                    val ids = synchronized(this@Sources) {
+                        if (!everything && queued.isEmpty()) { scanning = false; return@launch }
+                        val list = if (everything) Library.data.value.sources.map { it.id } else queued.toList()
+                        everything = false; queued.clear(); list
+                    }
+                    // Network folders are checked first (and waited for), so one that's come back is scanned straight away.
+                    refreshOnline(app, wait = true)
+                    var skippedSources = 0; var partial = false
+                    for (id in ids) {
+                        val s = Library.data.value.sources.firstOrNull { it.id == id } ?: continue
+                        if (s.id in Library.offline.value) { skippedSources++; continue }
+                        val r = Scanner.scan(app, s, Library.data.value.systemOverrides) { Library.scan.value = it }
+                        if (r == null) { skippedSources++; continue }
+                        if (!r.complete) partial = true
+                        Library.replaceGames(s.id, r.games, System.currentTimeMillis(), complete = r.complete)
+                        Covers.fetch(Library.titles(r.games, Store.settings.value.region).map { it.main })
+                    }
+                    Library.scan.value = ScanState(false, message = when {
+                        partial -> "Some folders couldn't be read, so the games already found there were kept. Try again when the drive or network is back."
+                        skippedSources > 0 -> "Library up to date, except ${if (skippedSources == 1) "one source that couldn't be reached" else "$skippedSources sources that couldn't be reached"}."
+                        else -> "Library up to date"
+                    })
+                }
+            } finally {
+                synchronized(this@Sources) { scanning = false }
+                if (Library.scan.value.running) Library.scan.value = ScanState(false)
             }
-            Library.scan.value = ScanState(false, message = "Library up to date")
         }
     }
 
@@ -124,15 +179,17 @@ object Sources {
         runCatching { androidx.documentfile.provider.DocumentFile.fromTreeUri(c, Uri.parse(location))?.let { it.exists() && it.canRead() } == true }.getOrDefault(false)
     else File(location).let { it.isDirectory && it.canRead() }
 
-    /** Which sources can be reached now. Network folders are checked in the background (they can take a moment). */
-    fun refreshOnline(c: Context) {
+    /** Which sources can be reached now. Network folders are checked in the background (they can take a moment), unless [wait]. */
+    fun refreshOnline(c: Context, wait: Boolean = false) {
         val (net, local) = Library.data.value.sources.partition { it.kind == SourceKind.NETWORK }
         val offNet = Library.offline.value.filter { id -> net.any { it.id == id } }
         Library.offline.value = (local.filter { s -> !reachable(c, s.location) }.map { it.id } + offNet).toSet()
-        if (net.isNotEmpty()) scope.launch {
+        if (net.isEmpty()) return
+        val check = {
             val down = net.filter { !reachable(c, it.location) }.map { it.id }.toSet()
             Library.offline.value = Library.offline.value.filter { id -> net.none { it.id == id } }.toSet() + down
         }
+        if (wait) check() else scope.launch { check() }
     }
 
     /** Adds a network folder after checking it opens. Returns null on success or what went wrong. */

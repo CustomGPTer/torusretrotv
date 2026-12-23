@@ -59,6 +59,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Brush
@@ -104,6 +105,10 @@ fun GameOverlay(a: GameActivity) {
                 if (a.rewinding) Badge(Icons.Rounded.FastRewind, "Rewind")
             }
             AnimatedVisibility(a.menuOpen, enter = fadeIn(tween(160)), exit = fadeOut(tween(160))) { Menu(a) }
+            if (a.leaving) Box(Modifier.align(Alignment.Center).clip(RoundedCornerShape(26.dp)).background(Color(0xF0141828)).padding(horizontal = 30.dp, vertical = 16.dp)) {
+                Text("Saving…", color = Color.White, style = MaterialTheme.typography.titleLarge)
+            }
+            a.leaveProblem?.let { LeaveProblem(a, it) }
             AnimatedVisibility(a.toast != null, Modifier.align(Alignment.BottomCenter).padding(bottom = 46.dp), enter = fadeIn(), exit = fadeOut()) {
                 Box(Modifier.clip(RoundedCornerShape(26.dp)).background(Color(0xE6141828)).padding(horizontal = 26.dp, vertical = 12.dp)) {
                     Text(a.toast ?: "", color = Color.White, style = MaterialTheme.typography.titleMedium)
@@ -128,7 +133,8 @@ private fun Loading(a: GameActivity) {
         SystemArt(a.sys, Modifier.fillMaxSize(), t = t, strength = 1.2f)
         Box(Modifier.fillMaxSize().background(Brush.radialGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.75f)), radius = 1600f)))
         Row(Modifier.align(Alignment.Center), verticalAlignment = Alignment.CenterVertically) {
-            val box = remember { Covers.local(a.game, Covers.Kind.BOX) }
+            // The cover if it's already on the TV; never a reason for the game not to start.
+            val box = remember { runCatching { Covers.local(a.game, Covers.Kind.BOX) }.getOrNull() }
             if (box != null) { AsyncImage(box, null, Modifier.height(260.dp).width(200.dp), contentScale = ContentScale.Fit); Spacer(Modifier.width(40.dp)) }
             Column {
                 SystemChip(a.sys, big = true)
@@ -137,7 +143,8 @@ private fun Loading(a: GameActivity) {
                 Spacer(Modifier.height(16.dp))
                 Box(Modifier.width(420.dp).height(6.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.15f))) {
                     if (a.loadingProgress >= 0f) Box(Modifier.fillMaxWidth(a.loadingProgress.coerceIn(0.02f, 1f)).fillMaxHeight().background(Color.White))
-                    else Box(Modifier.fillMaxWidth(0.3f).fillMaxHeight().padding(start = (t * 300).dp).clip(CircleShape).background(Color.White))
+                    // A fixed-size segment that slides across the (clipped) track, so it never shrinks away.
+                    else Box(Modifier.width(126.dp).fillMaxHeight().offset(x = (-126 + t * 546).dp).clip(CircleShape).background(Color.White))
                 }
                 Spacer(Modifier.height(10.dp))
                 Text(a.loadingText, color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.bodyLarge)
@@ -164,7 +171,7 @@ private fun Failed(a: GameActivity) {
 @Composable
 private fun Hint(a: GameActivity) {
     val parts = buildList {
-        add("Back or Home  Menu")
+        add("Back, or Select + Start  Menu")
         if (Engines.triggersFree(a.sys)) { add("Hold R2  Fast-forward"); if (Engines.canRewind(a.sys) && Store.settings.value.rewind) add("Hold L2  Rewind") }
         else add("Right stick click  Fast-forward")
     }
@@ -174,7 +181,7 @@ private fun Hint(a: GameActivity) {
     }
 }
 
-private enum class Panel { MAIN, SAVE, LOAD, LOOK, DISC, CONTROLS }
+private enum class Panel { MAIN, SAVE, LOAD, LOOK, DISC, CONTROLS, RESTART, OVERWRITE }
 
 /** The in-game menu: the game pauses behind it; Back returns to it. */
 @Composable
@@ -183,10 +190,11 @@ private fun Menu(a: GameActivity) {
     var panel by remember { mutableStateOf(Panel.MAIN) }
     val first = remember(panel) { FocusRequester() }
     LaunchedEffect(panel, a.menuOpen) { delay(60); runCatching { first.requestFocus() } }
+    var overwrite by remember { mutableStateOf(0) }
     LaunchedEffect(a.menuOpen) { if (!a.menuOpen) panel = Panel.MAIN }
-    // Back on a sub-page goes back to the main list; on the main list it closes the menu.
+    // Back on a sub-page goes back a step (a question back to its page, a page to the main list); on the main list it closes the menu.
     androidx.compose.runtime.DisposableEffect(Unit) {
-        a.menuBack = { if (panel != Panel.MAIN) { panel = Panel.MAIN; true } else false }
+        a.menuBack = { when (panel) { Panel.MAIN -> false; Panel.OVERWRITE -> { panel = Panel.SAVE; true }; else -> { panel = Panel.MAIN; true } } }
         onDispose { a.menuBack = null }
     }
     val slots = panel == Panel.SAVE || panel == Panel.LOAD
@@ -202,16 +210,29 @@ private fun Menu(a: GameActivity) {
                         OptionRow("Picture", lookName(a.look), { panel = Panel.LOOK }, icon = Icons.Rounded.Tv, compact = true)
                         if (a.discs > 1) OptionRow("Change disc", "Disc ${a.disc + 1} of ${a.discs}", { panel = Panel.DISC }, icon = Icons.Rounded.Album, compact = true)
                         OptionRow("Controls", "", { panel = Panel.CONTROLS }, icon = Icons.Rounded.Gamepad, compact = true)
-                        OptionRow("Restart", "", { a.restart() }, icon = Icons.Rounded.RestartAlt, compact = true)
+                        OptionRow("Restart", "", { panel = Panel.RESTART }, icon = Icons.Rounded.RestartAlt, compact = true)
                         OptionRow("Back to the library", "", { a.quit() }, icon = Icons.AutoMirrored.Rounded.ExitToApp, compact = true,
-                            subtitle = "Your place is saved, so Play carries on from here")
+                            subtitle = a.leaveNote)
+                    }
+                    // Restarting loses everything since the last save: asked first, with Cancel chosen to begin with.
+                    Panel.RESTART -> {
+                        OptionRow("Cancel", "", { panel = Panel.MAIN }, requester = first, compact = true, subtitle = "Keep playing from here")
+                        OptionRow("Restart the game", "", { panel = Panel.MAIN; a.restart() }, icon = Icons.Rounded.RestartAlt, compact = true,
+                            subtitle = "Anything since your last save is lost")
+                    }
+                    Panel.OVERWRITE -> {
+                        OptionRow("Cancel", "", { panel = Panel.SAVE }, requester = first, compact = true, subtitle = "Keep what's in slot $overwrite")
+                        OptionRow("Save over slot $overwrite", "", { val n = overwrite; panel = Panel.SAVE; a.saveSlot(n) }, icon = Icons.Rounded.Save, compact = true,
+                            subtitle = "The save from ${Fmt.ago(Saves.slot(a.game, overwrite).lastModified())} is replaced")
                     }
                     Panel.LOOK -> Look.entries.forEachIndexed { i, l ->
                         OptionRow(lookName(l), if (l == a.look) "On" else "", { a.chooseLook(l) }, icon = Icons.Rounded.Tv, requester = if (i == 0) first else null, compact = true,
                             subtitle = when (l) { Look.CRT -> "Scanlines and glow, like a CRT television"; Look.LCD -> "The fine grid of a handheld's screen"; Look.SHARP -> "Crisp, square pixels"; Look.SMOOTH -> "Softened, best for 3D games" })
                     }
                     Panel.DISC -> (0 until a.discs).forEach { i ->
-                        OptionRow("Disc ${i + 1}", if (i == a.disc) "In the tray" else "", { a.changeDisc(i); panel = Panel.MAIN }, icon = Icons.Rounded.Album, requester = if (i == 0) first else null, compact = true)
+                        // The list stays up if the swap fails, so another try is one press away.
+                        OptionRow("Disc ${i + 1}", if (i == a.disc) "In the tray" else "", { a.changeDisc(i) { ok -> if (ok) panel = Panel.MAIN } }, icon = Icons.Rounded.Album,
+                            requester = if (i == 0) first else null, compact = true)
                     }
                     Panel.CONTROLS -> {
                         OptionRow("Done", "", { panel = Panel.MAIN }, requester = first, compact = true)
@@ -225,13 +246,14 @@ private fun Menu(a: GameActivity) {
             Column(Modifier.weight(1f).fillMaxHeight()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     SystemChip(a.sys, big = true); Spacer(Modifier.width(12.dp))
-                    Text(when (panel) { Panel.SAVE -> "SAVE GAME"; Panel.LOAD -> "LOAD GAME"; Panel.LOOK -> "PICTURE"; else -> "PAUSED" }, color = pal.muted, style = MaterialTheme.typography.labelMedium, fontSize = 13.sp)
+                    Text(when (panel) { Panel.SAVE, Panel.OVERWRITE -> "SAVE GAME"; Panel.LOAD -> "LOAD GAME"; Panel.LOOK -> "PICTURE"; Panel.RESTART -> "RESTART"; else -> "PAUSED" }, color = pal.muted, style = MaterialTheme.typography.labelMedium, fontSize = 13.sp)
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(a.game.title, color = Color.White, style = MaterialTheme.typography.headlineMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(18.dp))
                 Box(Modifier.weight(1f).fillMaxWidth()) {
-                    if (slots) Slots(a, save = panel == Panel.SAVE)
+                    if (slots) Slots(a, save = panel == Panel.SAVE) { n -> overwrite = n; panel = Panel.OVERWRITE }
+                    else if (panel == Panel.OVERWRITE) SlotPreview(a, overwrite)
                     else if (panel == Panel.CONTROLS && a.linkUrl != null) PhoneJoin(a.linkUrl!!)
                     else a.menuShot?.let { b ->
                         androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -247,15 +269,18 @@ private fun Menu(a: GameActivity) {
 }
 
 @Composable
-private fun Slots(a: GameActivity, save: Boolean) {
+private fun Slots(a: GameActivity, save: Boolean, askOverwrite: (Int) -> Unit) {
     val pal = LocalPalette.current
     val v = a.slotsVersion
+    val numbers = remember(v) { Saves.slotNumbers(a.game) }
     LazyVerticalGrid(GridCells.Fixed(3), Modifier.fillMaxSize().focusRestorer().focusGroup(), horizontalArrangement = Arrangement.spacedBy(18.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
-        items((1..9).toList(), key = { it }) { n ->
+        items(numbers, key = { it }) { n ->
             val f = remember(n, v) { Saves.slot(a.game, n) }
             val shot = remember(n, v) { Saves.slotShot(a.game, n).takeIf { it.exists() } }
             val used = f.exists()
-            TvSurface({ if (save) a.saveSlot(n) else a.loadSlot(n) }, Modifier.fillMaxWidth().aspectRatio(4f / 3f), shape = RoundedCornerShape(12.dp), color = pal.card, sheen = true) {
+            // Saving into a slot that's in use asks first.
+            TvSurface({ if (save) { if (used) askOverwrite(n) else a.saveSlot(n) } else a.loadSlot(n) }, Modifier.fillMaxWidth().aspectRatio(4f / 3f), shape = RoundedCornerShape(12.dp), color = pal.card, sheen = true,
+                label = "Slot $n, " + (if (used) "saved ${Fmt.ago(f.lastModified())}" else "empty")) {
                 if (shot != null) AsyncImage(
                     // Keyed by time so a slot saved over shows its new picture.
                     coil3.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current).data(shot)
@@ -276,8 +301,11 @@ private fun Slots(a: GameActivity, save: Boolean) {
 private fun Controls(a: GameActivity) {
     val pal = LocalPalette.current
     val rows = buildList {
-        add("Back, Home, or Select + Start" to "This menu")
-        if (Engines.triggersFree(a.sys)) { add("Hold R2" to "Fast-forward"); add("Hold L2" to "Rewind") } else add("Right stick click" to "Fast-forward on/off")
+        add("Back, the pad's Home button, or Select + Start" to "This menu")
+        if (Engines.triggersFree(a.sys)) {
+            add("Hold R2" to "Fast-forward")
+            add("Hold L2" to when { !Engines.canRewind(a.sys) -> "Rewind isn't available for ${a.sys.name}"; !Store.settings.value.rewind -> "Rewind (switched off in Settings)"; else -> "Rewind" })
+        } else add("Right stick click" to "Fast-forward on/off")
         add("Bottom face button" to "B on Nintendo, A on Sega, Cross on PlayStation")
         add("Remote" to "D-pad moves, OK is the main button, Menu is Start")
         when (a.sys.id) {
@@ -289,6 +317,40 @@ private fun Controls(a: GameActivity) {
     Column(Modifier.clip(RoundedCornerShape(14.dp)).background(pal.card).padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         rows.forEach { (k, v) ->
             Row { Tag(k, bg = Color.White.copy(alpha = 0.14f)); Spacer(Modifier.width(12.dp)); Text(v, color = pal.text, style = MaterialTheme.typography.bodyMedium) }
+        }
+    }
+}
+
+/** The save about to be replaced: its picture and when it was made. */
+@Composable
+private fun SlotPreview(a: GameActivity, n: Int) {
+    val pal = LocalPalette.current
+    val shot = remember(n, a.slotsVersion) { Saves.slotShot(a.game, n).takeIf { it.exists() } }
+    Column {
+        if (shot != null) AsyncImage(coil3.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current).data(shot)
+            .memoryCacheKey("${shot.path}:${shot.lastModified()}").diskCachePolicy(coil3.request.CachePolicy.DISABLED).build(),
+            null, Modifier.width(420.dp).aspectRatio(4f / 3f).clip(RoundedCornerShape(12.dp)), contentScale = ContentScale.Crop)
+        Spacer(Modifier.height(10.dp))
+        Text("Slot $n · saved ${Fmt.ago(Saves.slot(a.game, n).lastModified())}", color = pal.text, style = MaterialTheme.typography.titleMedium)
+    }
+}
+
+/** Leaving found something unsaved: try again, go back to the game, or leave anyway. Back to the game is chosen to begin with. */
+@Composable
+private fun LeaveProblem(a: GameActivity, problem: String) {
+    val req = remember { FocusRequester() }
+    LaunchedEffect(problem) { delay(80); runCatching { req.requestFocus() } }
+    Box(Modifier.fillMaxSize().background(Color(0xF00A0C14)), contentAlignment = Alignment.Center) {
+        Column(Modifier.width(720.dp)) {
+            Text("Not everything is saved yet", color = Color.White, style = MaterialTheme.typography.headlineLarge)
+            Spacer(Modifier.height(10.dp))
+            Text("$problem Your earlier save is still there.", color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.bodyLarge)
+            Spacer(Modifier.height(26.dp))
+            Row(Modifier.focusGroup(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                PillButton("Return to game", null, { a.stayInGame() }, primary = true, requester = req)
+                PillButton("Try again", null, { a.leaveProblem = null; a.quit() })
+                PillButton("Leave without saving", null, { a.leaveProblem = null; a.quit(force = true) })
+            }
         }
     }
 }

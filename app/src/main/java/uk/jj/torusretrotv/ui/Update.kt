@@ -31,7 +31,11 @@ object UpdateFlow {
                     SelfUpdate.Phase.READY -> {
                         Store.flushAll()
                         Toast.show("Installing Torus Retro TV ${st.version}. It closes for a moment; open it again from the home screen.")
-                        if (!SelfUpdate.install(app, quiet = false)) SelfUpdate.state.value.message?.let { Toast.show(it) }
+                        // Checking the download again and handing it to Android is file work: done off the screen's thread.
+                        scope.launch {
+                            val ok = SelfUpdate.install(app, quiet = false)
+                            if (!ok) withContext(Dispatchers.Main) { SelfUpdate.state.value.message?.let { Toast.show(it) } }
+                        }
                     }
                     SelfUpdate.Phase.UP_TO_DATE -> Toast.show("Torus Retro TV is up to date")
                     SelfUpdate.Phase.FAILED -> Toast.show(st.message ?: "The update didn't download. Try again later.")
@@ -43,7 +47,7 @@ object UpdateFlow {
 
     fun askPermission(ctx: Context) {
         Confirm.show(Confirm.Ask("Let Torus Retro TV update itself",
-            "The TV needs your OK once. In its settings, find \u201cInstall unknown apps\u201d (on some TVs \u201cUnknown sources\u201d, under Security & restrictions) and switch Torus Retro TV on. After that, updates install by themselves.",
+            "The TV needs your OK once. In its settings, find \u201cInstall unknown apps\u201d (on some TVs \u201cUnknown sources\u201d, under Security & restrictions) and switch Torus Retro TV on. After that, Update now installs new versions straight away.",
             "Open settings", "Not now") {
             val i = SelfUpdate.permissionIntent(ctx)
             if (i != null && runCatching { ctx.startActivity(i) }.isSuccess) waitingForPermission = true

@@ -86,7 +86,7 @@ fun AddGamesScreen(entry: FocusRequester) {
     Column(Modifier.fillMaxSize().background(pal.bg).verticalScroll(rememberScrollState()).padding(start = RailWidth + 52.dp, top = 48.dp, end = 64.dp, bottom = 80.dp)) {
         Text("Add games", style = MaterialTheme.typography.displayMedium, color = pal.text)
         Spacer(Modifier.height(6.dp))
-        Text("Games stay where they are, in any folders you like. Zipped games (.zip and .7z) are fine. Firmware files for PlayStation and Amiga are picked up automatically too.",
+        Text("Games stay where they are, in any folders you like. Zipped games (.zip and .7z) are fine. Firmware files (PlayStation, Amiga, Famicom Disk System, 64DD) are picked up automatically too.",
             style = MaterialTheme.typography.bodyLarge, color = pal.muted, modifier = Modifier.width(900.dp))
         Spacer(Modifier.height(26.dp))
         AnimatedVisibility(scan.running) { ScanCard(scan.source, scan.folder, scan.checked) }
@@ -96,9 +96,11 @@ fun AddGamesScreen(entry: FocusRequester) {
         Row(Modifier.focusRestorer().focusGroup(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
             if (drives.isEmpty()) InfoCard(Icons.Rounded.UsbOff, "No USB drive found", "Plug a USB stick or drive into the TV. It shows up here straight away.", entry)
             drives.forEachIndexed { i, d ->
-                val added = lib.sources.firstOrNull { s -> s.volume == d.uuid || s.location == d.path?.absolutePath }
-                DriveCard(d, added, if (i == 0) entry else null) {
-                    if (added != null) Sources.scanAll(ctx, only = added.id)
+                // A whole drive that's been added is checked again; a drive with only some folders added offers another folder.
+                val whole = remember(lib, d.uuid) { Sources.wholeDriveAdded(d) }
+                val folders = remember(lib, d.uuid) { Sources.foldersOn(d) }
+                DriveCard(d, whole, folders.size, if (i == 0) entry else null) {
+                    if (whole != null) Sources.scanAll(ctx, only = whole.id)
                     else { val ok = (ctx as? Activity)?.let { Sources.addDrive(it, d) } ?: false; if (!ok && Sources.pickerIntent(ctx, d) == null && Sources.allFilesIntent(ctx) == null && !Sources.canReadDirectly(ctx)) noAccess = true }
                 }
             }
@@ -124,10 +126,15 @@ fun AddGamesScreen(entry: FocusRequester) {
             Spacer(Modifier.height(34.dp))
         }
         SectionTitle("Firmware")
-        Text("Optional. PlayStation and Amiga games run without it using built-in replacements, but the real files give the best compatibility. Put them anywhere on your USB stick.",
+        Text("PlayStation and Amiga games run without it using built-in replacements, but the real files give the best compatibility. Famicom Disk System (.fds) and 64DD (.ndd) games need theirs. Put them anywhere on your USB stick.",
             style = MaterialTheme.typography.bodyMedium, color = pal.muted, modifier = Modifier.width(900.dp))
         Spacer(Modifier.height(14.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+        val odd by BiosFiles.unrecognised.collectAsState()
+        if (odd.isNotEmpty()) {
+            Text("Found but not used (empty, cut short or the wrong size): ${odd.joinToString(", ")}. Look for a good copy.", color = pal.warn, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(900.dp))
+            Spacer(Modifier.height(10.dp))
+        }
+        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(20.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
             for (s in Systems.all.filter { it.bios.isNotEmpty() }) {
                 val st = remember(bios, s.id) { BiosFiles.status(s) }
                 Column(Modifier.width(430.dp).clip(RoundedCornerShape(16.dp)).background(pal.card).padding(20.dp)) {
@@ -163,7 +170,7 @@ private fun ScanCard(source: String, folder: String, checked: Int) {
 }
 
 @Composable
-private fun DriveCard(d: Drive, added: Source?, req: FocusRequester?, onClick: () -> Unit) {
+private fun DriveCard(d: Drive, added: Source?, folders: Int, req: FocusRequester?, onClick: () -> Unit) {
     val pal = LocalPalette.current
     TvSurface(onClick, Modifier.width(380.dp).height(150.dp), shape = RoundedCornerShape(18.dp), color = pal.card, focusColor = pal.cardTop, requester = req, sheen = true) { f ->
         Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(pal.accent.copy(alpha = if (f) 0.35f else 0.18f), Color.Transparent))))
@@ -173,8 +180,12 @@ private fun DriveCard(d: Drive, added: Source?, req: FocusRequester?, onClick: (
             }
             Spacer(Modifier.width(18.dp))
             Column {
-                Text(d.label, style = MaterialTheme.typography.headlineSmall, color = pal.text, maxLines = 1)
-                Text(if (added != null) "${added.games} files found · press OK to look again" else "Press OK to add this drive", style = MaterialTheme.typography.bodyMedium, color = pal.muted)
+                Text(d.label + if (d.readOnly) " (read-only)" else "", style = MaterialTheme.typography.headlineSmall, color = pal.text, maxLines = 1)
+                Text(when {
+                    added != null -> "${added.games} files found · press OK to look again"
+                    folders > 0 -> "$folders folder${if (folders == 1) "" else "s"} added · press OK to add another"
+                    else -> "Press OK to add this drive"
+                }, style = MaterialTheme.typography.bodyMedium, color = pal.muted)
             }
         }
     }
@@ -223,14 +234,21 @@ private fun SourceRow(s: Source, off: Boolean) {
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f)) {
             Text(s.label, style = MaterialTheme.typography.titleLarge, color = pal.text, maxLines = 1)
-            Text(if (off && s.kind == SourceKind.NETWORK) "Can't be reached · check the computer or NAS is on" else if (off) "Unplugged · its games show greyed out until it's back" else "${s.games} files · checked ${Fmt.ago(s.lastScan).ifBlank { "never" }}",
-                style = MaterialTheme.typography.bodyMedium, color = if (off) pal.warn else pal.muted)
+            val needsPassword = s.kind == SourceKind.NETWORK && s.secret.isNotEmpty() && uk.jj.torusretrotv.core.Secret.openOrNull(s.secret) == null
+            Text(when {
+                needsPassword -> "Its password needs entering again: add the folder again with the same address (games and saves stay)"
+                off && s.kind == SourceKind.NETWORK -> "Can't be reached · check the computer or NAS is on"
+                off && s.kind == SourceKind.FOLDER -> "Can't be opened · add the folder again to renew access"
+                off -> "Unplugged · its games show greyed out until it's back"
+                else -> "${s.games} files · checked ${Fmt.ago(s.lastScan).ifBlank { "never" }}"
+            },
+                style = MaterialTheme.typography.bodyMedium, color = if (off || needsPassword) pal.warn else pal.muted)
         }
-        RoundButton(Icons.Rounded.Refresh, { Sources.scanAll(ctx, only = s.id) }, size = 46.dp)
+        RoundButton(Icons.Rounded.Refresh, { Sources.scanAll(ctx, only = s.id) }, size = 46.dp, label = "Look again in ${s.label}")
         Spacer(Modifier.width(10.dp))
         RoundButton(Icons.Rounded.Delete, {
-            Confirm.show(Confirm.Ask("Remove ${s.label}?", "Its games leave the library. Nothing is deleted from the drive, and your saves are kept.", "Remove") { Library.removeSource(s.id) })
-        }, size = 46.dp)
+            Confirm.show(Confirm.Ask("Remove ${s.label}?", "Its games leave the library. Nothing is deleted from the drive, and your saves are kept: add it again and they come back.", "Remove", danger = true) { Library.removeSource(s.id) })
+        }, size = 46.dp, label = "Remove ${s.label}")
     }
 }
 

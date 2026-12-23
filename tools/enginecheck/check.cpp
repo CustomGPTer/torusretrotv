@@ -60,7 +60,7 @@ int main(int argc, char** argv) {
     std::vector<uint8_t> st; bool sv = host::saveState(st);
     std::vector<uint32_t> before = px;
     for (int i = 0; i < 120; i++) { host::step(1.0 / fps); if (getenv("SLOW")) usleep(16000); }
-    bool ld = sv && host::loadState(st.data(), st.size());
+    bool ld = sv && host::loadState(st.data(), st.size()) == 1;
     host::step(0); // redraw only
     for (int i = 0; i < 1; i++) host::step(1.0 / fps);
     std::vector<uint32_t> after; host::screenshot(after, w, h);

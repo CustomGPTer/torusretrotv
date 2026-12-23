@@ -45,7 +45,7 @@ class NetworkTest {
         assumeTrue(up())
         val loc = "smb://$host/private"
         Smb.credentials = { l -> if (l.startsWith(loc)) "tester" to "Secret123" else null }
-        val games = runBlocking { Scanner.scan(ApplicationProvider.getApplicationContext(), Source("n", SourceKind.NETWORK, loc, "NAS"), emptyMap()) {}!! }
+        val games = runBlocking { Scanner.scan(ApplicationProvider.getApplicationContext(), Source("n", SourceKind.NETWORK, loc, "NAS"), emptyMap()) {}!!.games }
         val by = games.associateBy { it.system }
         assertNotNull(by["nes"]); assertNotNull(by["snes"])
         // A zip read from its index only, named and fingerprinted.

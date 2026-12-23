@@ -71,7 +71,7 @@ class StoreShotsTest {
         Library.offline.value = emptySet()
         Library.store.set(LibraryData(listOf(Source("s1", SourceKind.USB, "/storage/USB", "SanDisk 64GB", games = games.size)), games))
         for (g in games) for ((k, f) in listOf(Covers.Kind.BOX to "box", Covers.Kind.SNAP to "snap")) {
-            val file = Covers.file(g, k); file.parentFile?.mkdirs()
+            val file = Covers.file(g, k)!!; file.parentFile?.mkdirs()
             javaClass.getResourceAsStream("/demo/${f}_${g.id}.png")!!.use { i -> file.outputStream().use { i.copyTo(it) } }
             if (k == Covers.Kind.BOX) Covers.tintFrom(g, file)
         }

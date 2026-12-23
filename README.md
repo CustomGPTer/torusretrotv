@@ -28,7 +28,7 @@ The game names and box art in these screens are original made-up examples.
 ### Your library
 
 - **Reads games where they are:** USB drives, network folders (SMB 2 and 3 on a NAS or computer) and games sent from a phone. .zip and .7z archives are fine.
-- **Knows every game:** a built-in catalogue of over 52,000 games fills in names, years, publishers and genres with no internet needed.
+- **Knows every game:** a built-in catalogue of more than 47,000 entries (over 39,000 different titles) fills in names, years, publishers and genres with no internet needed.
 - **Box art** comes in once per game from the free libretro thumbnail library (only the game's name is sent), and can be switched off.
 - **Profiles and Kids:** up to four profiles with their own favourites, history and saves, plus Kids profiles.
 - **Collections and search** made for the remote, with voice search where the TV has it.

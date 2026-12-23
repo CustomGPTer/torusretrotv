@@ -31,7 +31,7 @@ class ZipDiscTest {
             z.putNextEntry(ZipEntry("Night Castle Raw.cue")); z.write(cue); z.closeEntry()
         }
         val c = ApplicationProvider.getApplicationContext<android.content.Context>()
-        val games = runBlocking { Scanner.scan(c, Source("z", SourceKind.USB, dir.absolutePath, "Zip"), emptyMap()) {}!! }
+        val games = runBlocking { Scanner.scan(c, Source("z", SourceKind.USB, dir.absolutePath, "Zip"), emptyMap()) {}!!.games }
         val g = games.single()
         assertEquals("ps1", g.system)
         assertTrue(g.location.endsWith("#Night Castle Raw.cue"))
@@ -49,7 +49,7 @@ class ZipDiscTest {
             z.putArchiveEntry(e); z.write(rom); z.closeArchiveEntry()
         }
         val c = ApplicationProvider.getApplicationContext<android.content.Context>()
-        val g = runBlocking { Scanner.scan(c, Source("s", SourceKind.USB, dir.absolutePath, "7z"), emptyMap()) {}!! }.single()
+        val g = runBlocking { Scanner.scan(c, Source("s", SourceKind.USB, dir.absolutePath, "7z"), emptyMap()) {}!!.games }.single()
         assertEquals("md", g.system)
         assertEquals(8, g.crc.length)
         val out = File(Content(c).path(g))

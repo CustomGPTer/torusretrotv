@@ -106,6 +106,9 @@ class MainActivity : ComponentActivity() {
                 val secs = data?.getLongExtra(uk.jj.torusretrotv.emu.GameActivity.EXTRA_SECONDS, 0) ?: 0
                 if (id != null) Store.markPlayed(id, secs)
                 uk.jj.torusretrotv.library.Covers.version.value++
+                // The TV threw away a hardware-drawn game's picture: start it again in a fresh process, carrying on from its checkpoint.
+                if (id != null && data.getBooleanExtra(uk.jj.torusretrotv.emu.GameActivity.EXTRA_RESTART, false))
+                    uk.jj.torusretrotv.library.Library.game(id)?.let { g -> lastLaunch = 0; launchGame(g, 0, resume = false, recover = true) }
             }
             VoiceSearch.REQ -> data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let { VoiceSearch.result = it }
         }
@@ -114,21 +117,28 @@ class MainActivity : ComponentActivity() {
     @Deprecated("Storage permission on Android 9 and 10")
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
         @Suppress("DEPRECATION") super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == Sources.ASK_READ && Sources.canReadDirectly(this)) for (d in Sources.drives(this)) {
-            val p = d.path ?: continue
-            if (p.canRead()) Sources.add(this, uk.jj.torusretrotv.library.SourceKind.USB, p.absolutePath, d.label, d.uuid)
+        // Only the drive that was chosen is added, not every drive that happens to be plugged in.
+        if (requestCode == Sources.ASK_READ && Sources.canReadDirectly(this)) {
+            val want = pendingDrive; pendingDrive = null
+            for (d in Sources.drives(this)) {
+                if (d.uuid != want) continue
+                val p = d.path ?: continue
+                if (p.canRead()) Sources.add(this, uk.jj.torusretrotv.library.SourceKind.USB, p.absolutePath, d.label, d.uuid)
+            }
         }
     }
 
     /** Starts a game in the game process; the result says how long it was played. */
-    fun launchGame(g: uk.jj.torusretrotv.library.Game, slot: Int, fresh: Boolean) {
+    /** Starts a game: from [slot] if given, else from the resume point when [resume], or (after a lost picture) its checkpoint. */
+    fun launchGame(g: uk.jj.torusretrotv.library.Game, slot: Int, resume: Boolean, recover: Boolean = false) {
         // A double press (or the TV and a phone at once) mustn't start the game twice.
         val now = android.os.SystemClock.uptimeMillis()
         if (now - lastLaunch < 2000) return
         lastLaunch = now
-        Store.flushAll(); uk.jj.torusretrotv.library.Library.store.flush()
+        // Only the settings and profiles are written here (small); the library is written in the background as it changes.
+        Store.flushAll()
         Link.setPlaying(g)
-        @Suppress("DEPRECATION") startActivityForResult(uk.jj.torusretrotv.emu.GameActivity.intent(this, g, slot, fresh), REQ_GAME)
+        @Suppress("DEPRECATION") startActivityForResult(uk.jj.torusretrotv.emu.GameActivity.intent(this, g, slot, resume, recover), REQ_GAME)
     }
 
     fun keepAwake(on: Boolean) = if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)

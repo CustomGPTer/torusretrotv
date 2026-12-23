@@ -64,6 +64,7 @@ fun RetroRoot() {
             if (stage == Stage.MAIN) AttractWatcher()
             ToastHost()
             ConfirmHost()
+            PinHost()
             UpdatePopupHost(stage == Stage.MAIN)
         }
     }
@@ -80,6 +81,11 @@ private fun Main() {
     BackHandler(enabled = Confirm.ask != null || Nav.stack.isNotEmpty() || Nav.tab != Tab.HOME) {
         if (Confirm.ask != null) Confirm.ask = null else Nav.back()
     }
+    // A Kids profile never sees Settings or Add games, however it got there (a stale page, a phone, Back).
+    val profilesNow by Store.profiles.flow.collectAsState()
+    val settingsNow by Store.settings.flow.collectAsState()
+    val kids = remember(profilesNow, settingsNow.profile) { Store.profile.kids }
+    LaunchedEffect(kids, route) { if (kids && Nav.restricted(route)) Nav.switch(Tab.HOME) }
     LaunchedEffect(route) { delay(120); runCatching { entry.requestFocus() } }
     Box(Modifier.fillMaxSize().background(pal.bg)) {
         AnimatedContent(route, transitionSpec = { fadeIn(tween(320)) togetherWith fadeOut(tween(200)) }, label = "route") { r ->
@@ -89,14 +95,14 @@ private fun Main() {
                     Route.Search -> SearchScreen(entry)
                     Route.Systems -> SystemsScreen(entry)
                     Route.Collections -> CollectionsScreen(entry)
-                    Route.AddGames -> AddGamesScreen(entry)
-                    Route.Settings -> SettingsScreen(entry)
+                    Route.AddGames -> if (!kids) AddGamesScreen(entry)
+                    Route.Settings -> if (!kids) SettingsScreen(entry)
                     Route.Profiles -> ProfilesScreen(entry)
                     Route.Unsorted -> UnsortedScreen(entry)
                     Route.Licences -> LicencesScreen(entry)
                     Route.Phone -> PhoneScreen(entry)
                     Route.Controllers -> ControllersScreen(entry)
-                    Route.AddNetwork -> AddNetworkScreen(entry)
+                    Route.AddNetwork -> if (!kids) AddNetworkScreen(entry)
                     is Route.EditProfile -> EditProfileScreen(r.id, entry)
                     is Route.System -> SystemScreen(r.id, entry)
                     is Route.Game -> GameScreen(r.id, entry)
@@ -105,6 +111,6 @@ private fun Main() {
                 }
             }
         }
-        if (!playing && route !is Route.Profiles && route !is Route.EditProfile && !(Store.profile.kids && route is Route.Settings)) Rail(entry)
+        if (!playing && route !is Route.Profiles && route !is Route.EditProfile && !(kids && Nav.restricted(route))) Rail(entry)
     }
 }

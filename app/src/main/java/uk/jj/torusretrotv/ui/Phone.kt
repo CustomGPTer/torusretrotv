@@ -106,25 +106,26 @@ fun PhoneScreen(entry: FocusRequester) {
     val url by Link.url.collectAsState()
     val uploads by Link.uploads.collectAsState()
     LaunchedEffect(Unit) { if (Link.url.value == null) Link.start(ctx) }
-    Row(Modifier.fillMaxSize().background(pal.bg).padding(start = RailWidth + 52.dp, top = 44.dp, end = 64.dp, bottom = 40.dp)) {
-        Column(Modifier.weight(1f)) {
-            Text("Your phone", style = MaterialTheme.typography.displayMedium, color = pal.text)
+    Row(Modifier.fillMaxSize().background(pal.bg).padding(start = RailWidth + 52.dp, top = 40.dp, end = 64.dp, bottom = 24.dp)) {
+        // Scrolls if it doesn't all fit (large text, two uploads at once), so the upload progress is never cut off.
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            Text("Your phone", style = MaterialTheme.typography.displaySmall, color = pal.text)
             Spacer(Modifier.height(6.dp))
             Text("Scan the code with your phone's camera. Then, on your phone:", style = MaterialTheme.typography.bodyLarge, color = pal.muted)
             Spacer(Modifier.height(14.dp))
             Feature(Icons.Rounded.Gamepad, "Play", "use it as a controller, one player per phone")
             Feature(Icons.Rounded.Smartphone, "Remote", "move around, start games, type searches")
             Feature(Icons.Rounded.Upload, "Send games", "pick game files on a phone or computer")
-            Feature(Icons.Rounded.Dns, "Network folders", "add your NAS without typing")
+            Feature(Icons.Rounded.Dns, "Network folders", "add a NAS folder from your phone")
             Spacer(Modifier.height(20.dp))
             Row(Modifier.fillMaxWidth().focusRestorer().focusGroup(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 OptionRow("Link", onClick = { Store.settings.update { it.copy(phoneLink = !s.phoneLink) }; if (s.phoneLink) Link.stop() else Link.start(ctx) },
                     modifier = Modifier.weight(1f), toggle = s.phoneLink, icon = Icons.Rounded.Smartphone, requester = entry, compact = true)
-                OptionRow("New code", "", { Link.newToken(); Toast.show("New code ready. Phones need to scan it again.") }, modifier = Modifier.weight(1f),
+                OptionRow("New code", "", { Link.newToken(); Toast.show("New code ready. Every phone was signed out and needs to scan it again.") }, modifier = Modifier.weight(1f),
                     icon = Icons.Rounded.Key, compact = true)
             }
             Spacer(Modifier.height(10.dp))
-            Text("Only phones on your home network, with this code, can connect. A new code signs out every phone.", color = pal.faint, style = MaterialTheme.typography.bodySmall)
+            Text("Only phones on your home network, with this code, can connect. A new code signs out every phone straight away.", color = pal.faint, style = MaterialTheme.typography.bodySmall)
             if (uploads.isNotEmpty()) {
                 Spacer(Modifier.height(16.dp))
                 uploads.entries.take(2).forEach { (name, p) ->
@@ -145,7 +146,7 @@ fun PhoneScreen(entry: FocusRequester) {
                 else -> {
                     QrCode(u, Modifier.size(280.dp))
                     Spacer(Modifier.height(18.dp))
-                    Text("Or type this into a browser:", color = pal.muted, style = MaterialTheme.typography.bodyMedium)
+                    Text("Or type this into a browser, then enter the code:", color = pal.muted, style = MaterialTheme.typography.bodyMedium)
                     Spacer(Modifier.height(4.dp))
                     Text(u.substringBefore("?k=").removePrefix("http://").trimEnd('/'), color = pal.text, fontFamily = Outfit, fontWeight = FontWeight.Bold, fontSize = 22.sp)
                     Text("code ${u.substringAfter("?k=")}", color = pal.muted, fontFamily = Outfit, fontSize = 16.sp)
@@ -195,6 +196,8 @@ fun ControllersScreen(entry: FocusRequester) {
     var tick by remember { mutableIntStateOf(0) }
     val pads = remember(tick) { connectedPads() }
     var seen by remember { mutableStateOf("") }
+    /** While testing, presses on a controller are only shown, never acted on (so testing can't change a setting). */
+    var testing by remember { mutableStateOf(false) }
     DisposableEffect(Unit) {
         val l = object : android.hardware.input.InputManager.InputDeviceListener {
             override fun onInputDeviceAdded(id: Int) { tick++ }
@@ -206,7 +209,15 @@ fun ControllersScreen(entry: FocusRequester) {
         onDispose { im?.unregisterInputDeviceListener(l) }
     }
     Column(Modifier.fillMaxSize().background(pal.bg).verticalScroll(rememberScrollState())
-        .onPreviewKeyEvent { e -> val n = e.nativeKeyEvent; if (n.action == android.view.KeyEvent.ACTION_DOWN && n.device?.let { d -> pads.any { it.descriptor == d.descriptor } } == true) seen = "${n.device.name}: ${buttonName(n.keyCode)}"; false }
+        .onPreviewKeyEvent { e ->
+            val n = e.nativeKeyEvent
+            val fromPad = n.device?.let { d -> pads.any { it.descriptor == d.descriptor } } == true
+            if (n.action == android.view.KeyEvent.ACTION_DOWN && fromPad) seen = "${n.device.name}: ${buttonName(n.keyCode)}"
+            // In test mode a pad's buttons are swallowed; the remote's Back or OK ends the test.
+            if (testing && fromPad) true
+            else if (testing && n.action == android.view.KeyEvent.ACTION_UP && n.keyCode in setOf(android.view.KeyEvent.KEYCODE_BACK, android.view.KeyEvent.KEYCODE_DPAD_CENTER, android.view.KeyEvent.KEYCODE_ENTER)) { testing = false; seen = ""; true }
+            else testing && n.keyCode in setOf(android.view.KeyEvent.KEYCODE_BACK, android.view.KeyEvent.KEYCODE_DPAD_CENTER, android.view.KeyEvent.KEYCODE_ENTER)
+        }
         .padding(start = RailWidth + 52.dp, top = 48.dp, end = 64.dp, bottom = 80.dp)) {
         Text("Controllers", style = MaterialTheme.typography.displayMedium, color = pal.text)
         Spacer(Modifier.height(6.dp))
@@ -214,20 +225,22 @@ fun ControllersScreen(entry: FocusRequester) {
             style = MaterialTheme.typography.bodyLarge, color = pal.muted, modifier = Modifier.width(900.dp))
         Spacer(Modifier.height(18.dp))
         Box(Modifier.width(900.dp).clip(RoundedCornerShape(14.dp)).background(pal.cardHi).padding(horizontal = 22.dp, vertical = 16.dp)) {
-            Text(seen.ifBlank { "Press a button on a controller to test it" }, color = if (seen.isBlank()) pal.muted else pal.text, style = MaterialTheme.typography.titleMedium)
+            Text(if (testing) seen.ifBlank { "Testing: press any button on a controller. Press OK or Back on the remote to stop." } else "Choose Test buttons, then press buttons on a controller",
+                color = if (testing && seen.isNotBlank()) pal.text else pal.muted, style = MaterialTheme.typography.titleMedium)
         }
         Spacer(Modifier.height(22.dp))
         Column(Modifier.width(900.dp).focusRestorer().focusGroup(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (pads.isEmpty()) OptionRow("No controllers found", "", { tick++ }, icon = Icons.Rounded.Gamepad, requester = entry,
                 subtitle = "Pair one in the TV's Bluetooth settings, or plug one in. The remote works for menus.")
+            if (pads.isNotEmpty()) OptionRow("Test buttons", if (testing) "Testing" else "", { testing = true; seen = "" }, icon = Icons.Rounded.Gamepad, requester = entry,
+                subtitle = "Shows each button you press, without doing anything")
             pads.forEachIndexed { i, p ->
                 val swapped = p.descriptor in s.swapFace
-                OptionRow(p.name, layoutName(p.vendor), { }, icon = Icons.Rounded.Gamepad, requester = if (i == 0) entry else null,
-                    subtitle = "Connected")
-                OptionRow("Swap A and B on ${p.name.take(28)}", onClick = {
+                Text("${p.name} · ${layoutName(p.vendor)} · connected", color = pal.text, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(start = 8.dp, top = 6.dp))
+                OptionRow("Swap A/B and X/Y on ${p.name.take(24)}", onClick = {
                     Store.settings.update { it.copy(swapFace = if (swapped) it.swapFace - p.descriptor else it.swapFace + p.descriptor) }
                 }, toggle = swapped, icon = Icons.Rounded.SwapHoriz,
-                    subtitle = "Turn on if the button marked A is on the right (Nintendo style) and games feel the wrong way round")
+                    subtitle = "For Nintendo-style pads (A on the right): swaps A with B and X with Y")
             }
             Spacer(Modifier.height(10.dp))
             OptionRow("Phones as controllers", if (s.phoneLink) "On" else "Off", { Nav.go(Route.Phone) }, icon = Icons.Rounded.Smartphone,
@@ -235,9 +248,9 @@ fun ControllersScreen(entry: FocusRequester) {
         }
         Spacer(Modifier.height(26.dp))
         SectionTitle("Buttons in every game")
-        HelpRow("Back, Home on a pad, or Select + Start", "Pause menu: save, load, picture, discs, quit")
-        HelpRow("Hold the right trigger (R2)", "Fast-forward")
-        HelpRow("Hold the left trigger (L2)", "Rewind (2D systems)")
+        HelpRow("Back, the pad's Home button, or Select + Start", "Pause menu: save, load, picture, discs, quit")
+        HelpRow("Hold the right trigger (R2)", "Fast-forward (not on N64, PlayStation and PSP)")
+        HelpRow("Hold the left trigger (L2)", "Rewind: NES, Super NES, Mega Drive, Game Boy, Game Boy Advance and Spectrum")
         HelpRow("Press the right stick (R3)", "Fast-forward on N64, PlayStation and PSP, where the triggers are used by games")
         HelpRow("A typing keyboard", "Works as the keyboard on the Spectrum and Amiga")
     }
