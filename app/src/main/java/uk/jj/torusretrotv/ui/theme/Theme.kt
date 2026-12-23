@@ -61,6 +61,7 @@ val Outfit = FontFamily(outfit(300), outfit(400), outfit(500), outfit(600), outf
 private fun type(p: Palette) = Typography(
     displayLarge = TextStyle(fontFamily = Outfit, fontWeight = FontWeight.Black, fontSize = 64.sp, letterSpacing = (-1.5).sp, color = p.text),
     displayMedium = TextStyle(fontFamily = Outfit, fontWeight = FontWeight.ExtraBold, fontSize = 48.sp, letterSpacing = (-1).sp, color = p.text),
+    displaySmall = TextStyle(fontFamily = Outfit, fontWeight = FontWeight.ExtraBold, fontSize = 40.sp, letterSpacing = (-0.8).sp, color = p.text),
     headlineLarge = TextStyle(fontFamily = Outfit, fontWeight = FontWeight.Bold, fontSize = 34.sp, letterSpacing = (-0.5).sp),
     headlineMedium = TextStyle(fontFamily = Outfit, fontWeight = FontWeight.Bold, fontSize = 26.sp),
     headlineSmall = TextStyle(fontFamily = Outfit, fontWeight = FontWeight.SemiBold, fontSize = 21.sp),

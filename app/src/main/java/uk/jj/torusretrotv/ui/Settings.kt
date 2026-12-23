@@ -65,8 +65,9 @@ fun SettingsScreen(entry: FocusRequester) {
     val ctx = LocalContext.current
     val s by Store.settings.flow.collectAsState()
     val cv by Covers.version.collectAsState()
-    val coverBytes = remember(cv) { Covers.bytes() }
-    val saveBytes = remember { Saves.bytes() }
+    // Adding up whole folders takes a moment, so the sizes appear when they're known.
+    val coverBytes = worked(cv, on = kotlinx.coroutines.Dispatchers.IO) { Covers.bytes() }
+    val saveBytes = worked(cv, on = kotlinx.coroutines.Dispatchers.IO) { Saves.bytes() }
     fun set(f: (uk.jj.torusretrotv.core.Settings) -> uk.jj.torusretrotv.core.Settings) { Store.settings.update(f); Sound.syncMusic() }
     Column(Modifier.fillMaxSize().background(pal.bg).verticalScroll(rememberScrollState()).padding(start = RailWidth + 52.dp, top = 48.dp, end = 64.dp, bottom = 80.dp)) {
         Text("Settings", style = MaterialTheme.typography.displayMedium, color = pal.text)
@@ -89,7 +90,7 @@ fun SettingsScreen(entry: FocusRequester) {
                 subtitle = "Which version shows when you have the same game from more than one country")
             OptionRow("Download covers", onClick = { val on = !s.coverDownload; set { it.copy(coverDownload = on) }; if (!on) Covers.stop() }, toggle = s.coverDownload, icon = Icons.Rounded.CloudDownload,
                 subtitle = "Fetches covers once from the free libretro library. Only a game's catalogue name is sent, never a file name or the game.")
-            OptionRow("Clear downloaded covers", Fmt.bytes(coverBytes), { Covers.clear(); Toast.show("Covers cleared") }, icon = Icons.Rounded.Image)
+            OptionRow("Clear downloaded covers", coverBytes?.let { Fmt.bytes(it) } ?: "", { Covers.clear(); Toast.show("Covers cleared") }, icon = Icons.Rounded.Image)
             if (s.coverDownload) OptionRow("Try missing covers again", "", { Covers.retryMissing(); Sources.scanAll(ctx); Toast.show("Looking for missing covers…") }, icon = Icons.Rounded.Refresh,
                 subtitle = "Covers that weren't found are normally tried again after two weeks")
             OptionRow("Look for new games", "", { Sources.scanAll(ctx); Toast.show("Checking your sources…") }, icon = Icons.Rounded.Refresh)
@@ -134,7 +135,7 @@ fun SettingsScreen(entry: FocusRequester) {
                 if (s.parentPin.isBlank()) Parent.asking = Parent.PinAsk("Choose a four-digit parent PIN") { pin -> set { it.copy(parentPin = Parent.hash(pin)) }; Toast.show("Parent PIN set. Kids profiles now need it to switch profiles."); true }
                 else Parent.asking = Parent.PinAsk("Enter the parent PIN to remove it") { pin -> if (Parent.hash(pin) == s.parentPin) { set { it.copy(parentPin = "") }; Toast.show("Parent PIN removed"); true } else false }
             }, icon = Icons.Rounded.People, subtitle = "Stops Kids profiles switching to other profiles or changing them")
-            InfoRow("Saved games", Fmt.bytes(saveBytes), "Kept for each profile on this TV. A game's page shows its save slots.")
+            InfoRow("Saved games", saveBytes?.let { Fmt.bytes(it) } ?: "", "Kept for each profile on this TV. A game's page shows its save slots and can delete its saves.")
 
             Group("Updates")
             OptionRow("Check for updates", "", { UpdateFlow.start(ctx) }, icon = Icons.Rounded.SystemUpdate, subtitle = "Version ${BuildConfig.VERSION_NAME}. Checked against the signed list on torusapps.com.")

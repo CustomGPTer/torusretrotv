@@ -18,8 +18,8 @@ The game names and box art in these screens are original made-up examples.
 ### Playing
 
 - **Eleven systems, nine engines:** FCEUmm, Snes9x, Genesis Plus GX, mGBA, Mupen64Plus-Next, PCSX ReARMed, PPSSPP, Fuse and PUAE, built in.
-- **Instant resume:** leaving a game, pressing Home or the TV going to standby saves the moment; Play carries on from exactly there.
-- **Nine save slots** per game, each with a picture of the moment.
+- **Instant resume:** leaving a game, pressing Home or the TV going to standby saves the moment; Play carries on from exactly there. Open the app again after Home and the game is waiting, paused.
+- **Nine save slots** per game, each with a picture of the moment. A game's page can delete its saves when you want a clean start.
 - **Rewind and fast-forward:** hold the left trigger to wind back (2D systems), the right trigger to speed up.
 - **Picture styles:** TV scanlines, handheld screen grid, sharp pixels or smooth, remembered for each system.
 - **Low-latency mode:** run-ahead cuts input delay on NES, Mega Drive and Game Boy, and on Super NES with 64-bit TV boxes.
@@ -27,7 +27,7 @@ The game names and box art in these screens are original made-up examples.
 
 ### Your library
 
-- **Reads games where they are:** USB drives, network folders (SMB 2 and 3 on a NAS or computer) and games sent from a phone. .zip and .7z archives are fine.
+- **Reads games where they are:** USB drives, network folders (SMB 2 and 3 on a NAS or computer) and games sent from a phone. .zip and .7z archives are fine. The first USB drive asks for Android's normal file access once; nothing on it is ever changed. A network folder's address can be changed without losing its games or saves.
 - **Knows every game:** a built-in catalogue of more than 47,000 entries (over 39,000 different titles) fills in names, years, publishers and genres with no internet needed.
 - **Box art** comes in once per game from the free libretro thumbnail library (only the game's name is sent), and can be switched off.
 - **Profiles and Kids:** up to four profiles with their own favourites, history and saves, plus Kids profiles.
@@ -35,7 +35,7 @@ The game names and box art in these screens are original made-up examples.
 
 ### Controllers and phones
 
-- **Any controller:** Bluetooth and USB pads work straight away, up to four players, with a button tester and an A/B swap for Nintendo-style pads.
+- **Any controller:** Bluetooth and USB pads work straight away, up to four players, with a button tester and an A/B swap for Nintendo-style pads. Super NES, Mega Drive and PlayStation games for three or four use a built-in multitap: on by itself for games known to need it, with a switch in the pause menu.
 - **Your phone as a controller:** scan the code on the TV; no app needed. The layout matches the game's system.
 - **From the phone:** a remote, the whole library to start games, searches typed on the phone, and sending game files to the TV.
 - **Attract-mode screensaver** that shows your games when nothing is happening.

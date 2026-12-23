@@ -1,5 +1,9 @@
 package uk.jj.torusretrotv.ui
 
+import uk.jj.torusretrotv.library.Access
+import kotlinx.coroutines.Dispatchers
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.material.icons.rounded.Edit
 import android.app.Activity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
@@ -81,7 +85,6 @@ fun AddGamesScreen(entry: FocusRequester) {
     val offline by Library.offline.collectAsState()
     val bios by BiosFiles.changed.collectAsState()
     val drives = remember(DriveWatch.tick) { Sources.drives(ctx) }
-    var noAccess by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { Sources.refreshOnline(ctx) }
     Column(Modifier.fillMaxSize().background(pal.bg).verticalScroll(rememberScrollState()).padding(start = RailWidth + 52.dp, top = 48.dp, end = 64.dp, bottom = 80.dp)) {
         Text("Add games", style = MaterialTheme.typography.displayMedium, color = pal.text)
@@ -100,15 +103,16 @@ fun AddGamesScreen(entry: FocusRequester) {
                 val whole = remember(lib, d.uuid) { Sources.wholeDriveAdded(d) }
                 val folders = remember(lib, d.uuid) { Sources.foldersOn(d) }
                 DriveCard(d, whole, folders.size, if (i == 0) entry else null) {
-                    if (whole != null) Sources.scanAll(ctx, only = whole.id)
-                    else { val ok = (ctx as? Activity)?.let { Sources.addDrive(it, d) } ?: false; if (!ok && Sources.pickerIntent(ctx, d) == null && Sources.allFilesIntent(ctx) == null && !Sources.canReadDirectly(ctx)) noAccess = true }
+                    // One that's been added but can't be read any more goes through the same steps as a new one.
+                    if (whole != null && (whole.location.startsWith("content://") || Access.reads(ctx, d.path))) Sources.scanAll(ctx, only = whole.id)
+                    else (ctx as? Activity)?.let { Access.start(it, d) }
                 }
             }
         }
-        if (noAccess) {
+        if (Access.blocked) {
             Spacer(Modifier.height(14.dp))
-            Text("This TV has no folder picker and doesn't offer file access to apps. Use Send from phone instead, or a TV box with a newer Android version.",
-                color = pal.warn, style = MaterialTheme.typography.bodyMedium)
+            Text("This TV wouldn't let Torus Retro TV read the drive. You can try again, or use Send from phone or a network folder below: neither needs file access.",
+                color = pal.warn, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(900.dp))
         }
         Spacer(Modifier.height(34.dp))
         SectionTitle("More ways")
@@ -117,11 +121,12 @@ fun AddGamesScreen(entry: FocusRequester) {
             WayCard(Icons.Rounded.Smartphone, "Send from phone", "Pick game files on your phone or computer") { Nav.go(Route.Phone) }
         }
         Spacer(Modifier.height(34.dp))
-        val sources = lib.sources.filter { it.kind != SourceKind.PHONE || it.games > 0 }
+        val inbox = worked(lib, on = Dispatchers.IO) { Sources.inboxUsed(ctx) } ?: false
+        val sources = lib.sources.filter { it.kind != SourceKind.PHONE || it.games > 0 || inbox }
         if (sources.isNotEmpty()) {
             SectionTitle("Your sources", extra = "${lib.games.size} files")
             Column(Modifier.focusRestorer().focusGroup(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                sources.forEach { s -> SourceRow(s, s.id in offline) }
+                sources.forEach { s -> SourceRow(s, s.id in offline, plugged = s.volume.isNotEmpty() && drives.any { it.uuid == s.volume }) }
             }
             Spacer(Modifier.height(34.dp))
         }
@@ -136,7 +141,8 @@ fun AddGamesScreen(entry: FocusRequester) {
         }
         androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(20.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
             for (s in Systems.all.filter { it.bios.isNotEmpty() }) {
-                val st = remember(bios, s.id) { BiosFiles.status(s) }
+                // Every file is read in full to check it, so not on the screen's thread: they're listed at once and ticked when known.
+                val st = worked(bios, s.id, on = Dispatchers.IO) { BiosFiles.status(s) } ?: s.bios.map { BiosFiles.Status(it, present = false, verified = false) }
                 Column(Modifier.width(430.dp).clip(RoundedCornerShape(16.dp)).background(pal.card).padding(20.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) { SystemChip(s, big = true); Spacer(Modifier.width(10.dp)); Text(s.name, style = MaterialTheme.typography.titleLarge, color = pal.text) }
                     Spacer(Modifier.height(10.dp))
@@ -161,10 +167,11 @@ private fun ScanCard(source: String, folder: String, checked: Int) {
     Column(Modifier.width(900.dp).clip(RoundedCornerShape(16.dp)).background(pal.cardHi).padding(22.dp)) {
         Text("Looking for games on $source", style = MaterialTheme.typography.titleLarge, color = pal.text)
         Spacer(Modifier.height(4.dp))
-        Text("$folder  ·  $checked files checked", style = MaterialTheme.typography.bodyMedium, color = pal.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text("$folder  ·  $checked file${if (checked == 1) "" else "s"} checked", style = MaterialTheme.typography.bodyMedium, color = pal.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.height(14.dp))
         Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.1f))) {
-            Box(Modifier.fillMaxWidth(0.3f).fillMaxHeight().padding(start = (x * 620).dp).clip(CircleShape).background(Brush.horizontalGradient(listOf(pal.accent, pal.accent2))))
+            // Slid across, not padded across, so it keeps its size all the way.
+            Box(Modifier.fillMaxWidth(0.3f).fillMaxHeight().graphicsLayer { translationX = (x * 1.3f - 0.3f) * size.width / 0.3f }.clip(CircleShape).background(Brush.horizontalGradient(listOf(pal.accent, pal.accent2))))
         }
     }
 }
@@ -225,7 +232,7 @@ private fun InfoCard(icon: androidx.compose.ui.graphics.vector.ImageVector, titl
 }
 
 @Composable
-private fun SourceRow(s: Source, off: Boolean) {
+private fun SourceRow(s: Source, off: Boolean, plugged: Boolean) {
     val pal = LocalPalette.current
     val ctx = LocalContext.current
     Row(Modifier.width(900.dp).clip(RoundedCornerShape(16.dp)).background(pal.card).padding(horizontal = 22.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -234,10 +241,11 @@ private fun SourceRow(s: Source, off: Boolean) {
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f)) {
             Text(s.label, style = MaterialTheme.typography.titleLarge, color = pal.text, maxLines = 1)
-            val needsPassword = s.kind == SourceKind.NETWORK && s.secret.isNotEmpty() && uk.jj.torusretrotv.core.Secret.openOrNull(s.secret) == null
+            val needsPassword = worked(s.secret, on = Dispatchers.IO) { s.kind == SourceKind.NETWORK && s.secret.isNotEmpty() && uk.jj.torusretrotv.core.Secret.openOrNull(s.secret) == null } ?: false
             Text(when {
-                needsPassword -> "Its password needs entering again: add the folder again with the same address (games and saves stay)"
-                off && s.kind == SourceKind.NETWORK -> "Can't be reached · check the computer or NAS is on"
+                needsPassword -> "Its password needs entering again: choose Change and type it (games and saves stay)"
+                off && s.kind == SourceKind.NETWORK -> "Can't be reached · check it's on, or choose Change if its address is different now"
+                off && plugged && !s.location.startsWith("content://") -> "Plugged in, but can't be read · choose the drive above to allow it again"
                 off && s.kind == SourceKind.FOLDER -> "Can't be opened · add the folder again to renew access"
                 off -> "Unplugged · its games show greyed out until it's back"
                 else -> "${s.games} files · checked ${Fmt.ago(s.lastScan).ifBlank { "never" }}"
@@ -246,11 +254,16 @@ private fun SourceRow(s: Source, off: Boolean) {
         }
         RoundButton(Icons.Rounded.Refresh, { Sources.scanAll(ctx, only = s.id) }, size = 46.dp, label = "Look again in ${s.label}")
         Spacer(Modifier.width(10.dp))
+        if (s.kind == SourceKind.NETWORK) {
+            RoundButton(Icons.Rounded.Edit, { Nav.go(Route.EditNetwork(s.id)) }, size = 46.dp, label = "Change ${s.label}")
+            Spacer(Modifier.width(10.dp))
+        }
         RoundButton(Icons.Rounded.Delete, {
-            Confirm.show(Confirm.Ask("Remove ${s.label}?", "Its games leave the library. Nothing is deleted from the drive, and your saves are kept: add it again and they come back.", "Remove", danger = true) { Library.removeSource(s.id) })
-        }, size = 46.dp, label = "Remove ${s.label}")
+            // Files from a phone live on the TV itself, so taking them out of the library means deleting them.
+            if (s.kind == SourceKind.PHONE) Confirm.show(Confirm.Ask("Delete the games sent from your phone?", "${if (s.games == 1) "The game" else "All ${s.games} games"} you sent to this TV will be deleted from it, which frees their space. Your saves are kept: send a game again and it carries on.",
+                "Delete games", danger = true) { Sources.clearInbox(ctx); Toast.show("Games sent from your phone were deleted") })
+            else Confirm.show(Confirm.Ask("Remove ${s.label}?", "Its games leave the library. Nothing is deleted from the drive, and your saves are kept: add it again and they come back.", "Remove", danger = true) { Library.removeSource(s.id) })
+        }, size = 46.dp, label = if (s.kind == SourceKind.PHONE) "Delete ${s.label}" else "Remove ${s.label}")
     }
 }
 
-@Suppress("unused") private suspend fun settle() = delay(10)
-@Suppress("unused") private val unusedFont = Outfit to FontWeight.Bold to 1.sp

@@ -22,7 +22,7 @@ object Native {
     @JvmStatic external fun saveState(): ByteArray?
     /** 1 loaded, -1 refused, 2 waiting for the engine to finish starting (then watch [lastLoad]). */
     @JvmStatic external fun loadState(data: ByteArray): Int
-    /** What became of the last load: 0 nothing pending, 1 loaded, 2 still waiting, -1 refused. Safe from any thread. */
+    /** What became of the last load: 0 nothing pending, 1 loaded, 2 still waiting, -1 refused, -2 the engine never finished starting in time. Safe from any thread. */
     @JvmStatic external fun lastLoad(): Int
     @JvmStatic external fun getSram(): ByteArray?
     /** 1 loaded, 0 the game has no in-game save memory, -1 refused (the file is shorter than the game's memory). */
@@ -36,8 +36,10 @@ object Native {
     @JvmStatic external fun setDisc(index: Int): Boolean
     @JvmStatic external fun fps(): Float
     @JvmStatic external fun setDisplayRate(hz: Float)
-    /** Before [load]: the controller type to plug in, by part of its name (e.g. "dualshock"). */
-    @JvmStatic external fun setDeviceHint(hint: String)
+    /** Before [load]: the controller type to plug into a port (0 to 3), by part of its name in lower case (e.g. "dualshock"). */
+    @JvmStatic external fun setDeviceHint(port: Int, hint: String)
+    /** The game went into the background, or came back: gives up the sound output, or takes it again. */
+    @JvmStatic external fun background(away: Boolean)
     /** The next notice from the engine for the player, or null. */
     @JvmStatic external fun message(): String?
     const val MEMORY_RTC = 1

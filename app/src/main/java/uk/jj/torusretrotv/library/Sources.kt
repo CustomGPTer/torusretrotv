@@ -1,21 +1,18 @@
 package uk.jj.torusretrotv.library
 
-import android.Manifest
-import android.app.Activity
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.storage.StorageManager
 import android.os.storage.StorageVolume
 import android.provider.DocumentsContract
-import android.provider.Settings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import uk.jj.torusretrotv.core.Store
 import java.io.File
@@ -25,14 +22,12 @@ import java.util.UUID
 data class Drive(val label: String, val uuid: String, val path: File?, val volume: StorageVolume?, val readOnly: Boolean = false)
 
 /**
- * Getting at games. The TV shows a folder picker where it has one; TVs without one read the stick
- * directly once "All files access" is allowed. Phone uploads land in the app's own Inbox folder.
+ * Where games come from: USB drives (opened through [Access]), network folders, and files sent from a phone, which
+ * land in the app's own Inbox folder.
  */
 object Sources {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var job: Job? = null
-    const val PICK_TREE = 4101
-    const val ASK_READ = 4102
 
     fun inbox(c: Context): File = File(c.filesDir, "inbox").apply { mkdirs() }
 
@@ -42,44 +37,9 @@ object Sources {
         // Read-only cards and drives count too: games are only read, and saves live on the TV.
         return sm.storageVolumes.filter { it.isRemovable && (it.state == Environment.MEDIA_MOUNTED || it.state == Environment.MEDIA_MOUNTED_READ_ONLY) }.map { v ->
             val uuid = v.uuid ?: ""
-            val path = if (Build.VERSION.SDK_INT >= 30) v.directory else File("/storage/$uuid").takeIf { uuid.isNotEmpty() }
+            val path = (if (Build.VERSION.SDK_INT >= 30) v.directory else null) ?: File("/storage/$uuid").takeIf { uuid.isNotEmpty() }
             Drive(v.getDescription(c) ?: "USB drive", uuid, path, v, readOnly = v.state == Environment.MEDIA_MOUNTED_READ_ONLY)
         }
-    }
-
-    /** Can this app read whole drives directly? */
-    fun canReadDirectly(c: Context): Boolean =
-        if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager()
-        else c.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
-
-    /** The TV's folder picker, opened at [d] where possible. Null if this TV has no picker. */
-    fun pickerIntent(c: Context, d: Drive?): Intent? {
-        val i = if (d?.volume != null && Build.VERSION.SDK_INT >= 29) d.volume.createOpenDocumentTreeIntent() else Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
-        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
-        return i.takeIf { it.resolveActivity(c.packageManager) != null }
-    }
-
-    /** Where "All files access" is switched on (Android 11+), if this TV has the screen. */
-    fun allFilesIntent(c: Context): Intent? {
-        if (Build.VERSION.SDK_INT < 30) return null
-        return listOf(
-            Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${c.packageName}")),
-            Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
-        ).firstOrNull { it.resolveActivity(c.packageManager) != null }
-    }
-
-    /**
-     * Adds a drive the best way this TV allows. Returns what the screen should do next:
-     * true if the drive was added straight away, false if a system screen was opened.
-     */
-    fun addDrive(a: Activity, d: Drive): Boolean {
-        if (canReadDirectly(a) && d.path?.canRead() == true) { add(a, SourceKind.USB, d.path.absolutePath, d.label, d.uuid); return true }
-        // Android 9 and 10: once storage access is allowed, only this drive is added (not every drive plugged in).
-        if (Build.VERSION.SDK_INT < 30) { uk.jj.torusretrotv.MainActivity.pendingDrive = d.uuid; a.requestPermissions(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE), ASK_READ); return false }
-        val pick = pickerIntent(a, d)
-        if (pick != null) { a.startActivityForResult(pick, PICK_TREE); return false }
-        allFilesIntent(a)?.let { uk.jj.torusretrotv.MainActivity.pendingDrive = d.uuid; a.startActivity(it); return false }
-        return false
     }
 
     /** Called with the folder the player picked. */
@@ -95,6 +55,18 @@ object Sources {
     fun ensureInbox(c: Context) {
         val path = inbox(c).absolutePath
         if (Library.data.value.sources.none { it.location == path }) Library.addSource(Source("inbox", SourceKind.PHONE, path, "Sent from phone"))
+    }
+
+    /** Whether anything sent from a phone is on the TV (games or not). */
+    fun inboxUsed(c: Context): Boolean = inbox(c).list()?.isNotEmpty() == true
+
+    /** Deletes every game sent from a phone from the TV. Saves are kept, so a game sent again carries on. */
+    fun clearInbox(c: Context) {
+        val app = c.applicationContext
+        scope.launch {
+            inbox(app).listFiles()?.forEach { it.deleteRecursively() }
+            Library.data.value.sources.firstOrNull { it.kind == SourceKind.PHONE }?.let { Library.replaceGames(it.id, emptyList(), System.currentTimeMillis()) }
+        }
     }
 
     fun add(c: Context, kind: SourceKind, location: String, label: String, volume: String = "") {
@@ -125,6 +97,9 @@ object Sources {
         Library.store.flush()
     }
 
+    /** Waits while a game is being played: the drive, the network and the TV's processor are left to it. */
+    private suspend fun hold() { while (uk.jj.torusretrotv.link.Link.playing.value != null) kotlinx.coroutines.delay(1000) }
+
     private val queued = LinkedHashSet<String>()
     private var everything = false
     private var scanning = false
@@ -153,11 +128,13 @@ object Sources {
                     refreshOnline(app, wait = true)
                     var skippedSources = 0; var partial = false
                     for (id in ids) {
+                        hold()
                         val s = Library.data.value.sources.firstOrNull { it.id == id } ?: continue
                         if (s.id in Library.offline.value) { skippedSources++; continue }
-                        val r = Scanner.scan(app, s, Library.data.value.systemOverrides) { Library.scan.value = it }
+                        val r = Scanner.scan(app, s, Library.data.value.systemOverrides, ::hold) { Library.scan.value = it }
                         if (r == null) { skippedSources++; continue }
                         if (!r.complete) partial = true
+                        hold()
                         Library.replaceGames(s.id, r.games, System.currentTimeMillis(), complete = r.complete)
                         Covers.fetch(Library.titles(r.games, Store.settings.value.region).map { it.main })
                     }
@@ -179,29 +156,47 @@ object Sources {
         runCatching { androidx.documentfile.provider.DocumentFile.fromTreeUri(c, Uri.parse(location))?.let { it.exists() && it.canRead() } == true }.getOrDefault(false)
     else File(location).let { it.isDirectory && it.canRead() }
 
-    /** Which sources can be reached now. Network folders are checked in the background (they can take a moment), unless [wait]. */
+    /**
+     * Which sources can be reached now. Always off the screen's thread: a drive that's just been plugged in or a
+     * sleeping NAS can take a moment to answer. With [wait], returns once every one has been checked.
+     */
     fun refreshOnline(c: Context, wait: Boolean = false) {
-        val (net, local) = Library.data.value.sources.partition { it.kind == SourceKind.NETWORK }
-        val offNet = Library.offline.value.filter { id -> net.any { it.id == id } }
-        Library.offline.value = (local.filter { s -> !reachable(c, s.location) }.map { it.id } + offNet).toSet()
-        if (net.isEmpty()) return
-        val check = {
-            val down = net.filter { !reachable(c, it.location) }.map { it.id }.toSet()
-            Library.offline.value = Library.offline.value.filter { id -> net.none { it.id == id } }.toSet() + down
-        }
-        if (wait) check() else scope.launch { check() }
+        val app = c.applicationContext
+        if (wait) check(app) else scope.launch { check(app) }
     }
 
-    /** Adds a network folder after checking it opens. Returns null on success or what went wrong. */
-    suspend fun addNetwork(c: Context, input: String, user: String, pass: String): String? = kotlinx.coroutines.withContext(Dispatchers.IO) {
+    private fun check(c: Context) {
+        val (net, local) = Library.data.value.sources.partition { it.kind == SourceKind.NETWORK }
+        for (part in listOf(local, net)) {
+            if (part.isEmpty()) continue
+            val down = part.filter { !reachable(c, it.location) }.map { it.id }.toSet()
+            val here = Library.data.value.sources.map { it.id }.toSet()
+            Library.offline.update { now -> (now.filter { id -> part.none { it.id == id } } + down).filter { it in here }.toSet() }
+        }
+    }
+
+    /**
+     * Adds a network folder after checking it opens, or with [change] gives one that's already here a new address (its
+     * games and saves stay with it). Returns null on success or what went wrong.
+     */
+    suspend fun addNetwork(c: Context, input: String, user: String, pass: String, change: String? = null): String? = kotlinx.coroutines.withContext(Dispatchers.IO) {
         val loc = Smb.normalise(input) ?: return@withContext "Type it like \\\\192.168.1.20\\Games"
+        val sources = Library.data.value.sources
+        val existing = sources.firstOrNull { it.location.equals(loc, true) }
+        if (change != null && existing != null && existing.id != change) return@withContext "That folder is already in your library as ${existing.label}."
         Smb.check(loc, user, pass)?.let { return@withContext it }
         val a = Smb.parse(loc)!!
         val label = "${a.share}" + (if (a.path.isNotEmpty()) " · ${a.path.substringAfterLast('/')}" else "") + " on ${a.host}"
-        val existing = Library.data.value.sources.firstOrNull { it.location.equals(loc, true) }
-        val s = (existing ?: Source(UUID.randomUUID().toString().take(8), SourceKind.NETWORK, loc, label)).copy(user = user, secret = uk.jj.torusretrotv.core.Secret.seal(pass))
-        Library.addSource(s)
-        Library.offline.value = Library.offline.value - s.id
+        val secret = uk.jj.torusretrotv.core.Secret.seal(pass)
+        val id = change?.takeIf { x -> sources.any { it.id == x } } ?: existing?.id
+        if (change != null && id == change) Library.moveSource(id, loc, label, user, secret)
+        else {
+            // A folder added before keeps the identity it had, so its games link back to their saves, favourites and history.
+            val s = existing ?: Source(Library.knownSourceId(loc) ?: UUID.randomUUID().toString().take(8), SourceKind.NETWORK, loc, label)
+            Library.addSource(s.copy(user = user, secret = secret))
+        }
+        val s = Library.data.value.sources.firstOrNull { it.location == loc || it.id == id } ?: return@withContext null
+        Library.offline.update { it - s.id }
         scanAll(c, only = s.id)
         null
     }

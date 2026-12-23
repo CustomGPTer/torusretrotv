@@ -75,6 +75,8 @@ fun GameGrid(games: List<Game>, entry: FocusRequester, header: @Composable () ->
     var sort by rememberSaveable { mutableStateOf(if (newestFirst) Sort.ADDED else Sort.AZ) }
     val prof = Store.profile
     val sorted = remember(games, sort) {
+        // Each game once, whatever went wrong before: the list can't show one twice.
+        val games = games.distinctBy { it.id }
         when (sort) {
             Sort.AZ -> games.sortedBy { it.title.lowercase() }
             Sort.YEAR -> games.sortedWith(compareBy({ it.year.ifBlank { "9999" } }, { it.title }))
@@ -119,13 +121,14 @@ fun GameGrid(games: List<Game>, entry: FocusRequester, header: @Composable () ->
 fun SystemScreen(id: String, entry: FocusRequester) {
     val pal = LocalPalette.current
     val sys = Systems.of(id) ?: return
-    val lib by Library.data.collectAsState()
-    val settings by Store.settings.flow.collectAsState()
-    val games = remember(lib, settings.region) { Library.titles(Library.visible(lib.games.filter { it.system == id }), settings.region).map { it.main } }
+    val lib = shown()
+    val games = lib?.bySystem?.get(id) ?: emptyList()
+    if (lib != null) LateFocus(entry)
     Box(Modifier.fillMaxSize().background(pal.bg)) {
         SystemArt(sys, Modifier.fillMaxWidth().height(300.dp), strength = 1.1f)
         Box(Modifier.fillMaxWidth().height(300.dp).background(Brush.verticalGradient(listOf(Color.Transparent, pal.bg))))
-        if (games.isEmpty()) {
+        if (lib == null) Unit
+        else if (games.isEmpty()) {
             Column(Modifier.padding(start = RailWidth + 52.dp, top = 60.dp)) {
                 SystemHeader(sys.id)
                 Spacer(Modifier.height(28.dp))
@@ -157,11 +160,8 @@ private fun SystemHeader(id: String) {
 @Composable
 fun SystemsScreen(entry: FocusRequester) {
     val pal = LocalPalette.current
-    val lib by Library.data.collectAsState()
-    val settings by Store.settings.flow.collectAsState()
-    val profiles by Store.profiles.flow.collectAsState()
     // Counted from exactly what each system's page will show: this profile's games, one per title in the chosen region.
-    val counts = remember(lib, settings.region, profiles) { Library.titles(Library.visible(lib.games), settings.region).map { it.main }.groupingBy { it.system }.eachCount() }
+    val games = shown()?.bySystem ?: emptyMap()
     Column(Modifier.fillMaxSize().background(pal.bg).padding(start = RailWidth + 52.dp, top = 48.dp)) {
         Text("Systems", style = MaterialTheme.typography.displayMedium, color = pal.text)
         Spacer(Modifier.height(6.dp))
@@ -171,21 +171,18 @@ fun SystemsScreen(entry: FocusRequester) {
         LazyVerticalGrid(GridCells.Adaptive(260.dp), Modifier.fillMaxSize().focusRestorer().focusGroup(), contentPadding = PaddingValues(top = 14.dp, start = 10.dp, end = 52.dp, bottom = 60.dp),
             horizontalArrangement = Arrangement.spacedBy(24.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
             items(Systems.all, key = { it.id }) { s ->
-                SystemCard(s.id, counts[s.id] ?: 0, { Nav.go(Route.System(s.id)) }, requester = if (s == Systems.all.first()) entry else null)
+                SystemCard(s.id, games[s.id]?.size ?: 0, { Nav.go(Route.System(s.id)) }, requester = if (s == Systems.all.first()) entry else null)
             }
         }
     }
 }
 
-/** This profile's titles, worked out once and shared by every collection on a screen. */
-fun visibleTitles(): List<Game> = Library.titles(Library.visible(Library.data.value.games), Store.settings.value.region).map { it.main }
-
-/** Games for a named collection (built-in ones, or the player's own). Only games this profile may see. */
-fun collectionGames(key: String, titles: List<Game> = visibleTitles()): List<Game> {
+/** Games for a named collection. Only games this profile may see. */
+fun collectionGames(key: String, lib: Shown): List<Game> {
     val p = Store.profile
-    val byId = titles.associateBy { it.id }
+    val titles = lib.games
     return when {
-        key == "favs" -> p.favourites.mapNotNull { id -> byId[id] ?: Library.visibleGame(id) }
+        key == "favs" -> p.favourites.mapNotNull { id -> lib.byId[id] ?: Library.visibleGame(id) }
         key == "added" -> titles.sortedByDescending { it.added }.take(60)
         key == "multi" -> titles.filter(::multiplayer)
         key.startsWith("decade:") -> {
@@ -193,7 +190,6 @@ fun collectionGames(key: String, titles: List<Game> = visibleTitles()): List<Gam
             titles.filter { it.year.toIntOrNull() in r }
         }
         key.startsWith("genre:") -> titles.filter { it.genre.equals(key.substringAfter(':'), true) }
-        key.startsWith("user:") -> p.collections.firstOrNull { it.id == key.substringAfter(':') }?.games?.mapNotNull { Library.visibleGame(it) } ?: emptyList()
         else -> emptyList()
     }
 }
@@ -201,12 +197,14 @@ fun collectionGames(key: String, titles: List<Game> = visibleTitles()): List<Gam
 @Composable
 fun CollectionScreen(key: String, title: String, entry: FocusRequester) {
     val pal = LocalPalette.current
-    val lib by Library.data.collectAsState()
+    val lib = shown()
     val profiles by Store.profiles.flow.collectAsState()
-    val games = remember(lib, profiles, key) { collectionGames(key) }
+    val games = if (lib == null) null else worked(lib, profiles, key) { collectionGames(key, lib) }
+    if (games != null) LateFocus(entry)
     Box(Modifier.fillMaxSize().background(pal.bg)) {
         Box(Modifier.fillMaxWidth().height(300.dp).background(Brush.verticalGradient(listOf(pal.accent.copy(alpha = 0.25f), Color.Transparent))))
-        if (games.isEmpty()) EmptyState(title, "Nothing here yet.", Modifier.align(Alignment.Center))
+        if (games == null) Unit
+        else if (games.isEmpty()) EmptyState(title, "Nothing here yet.", Modifier.align(Alignment.Center))
         else GameGrid(games, entry, header = {
             Spacer(Modifier.height(48.dp))
             Text("COLLECTION", style = MaterialTheme.typography.labelMedium, color = pal.accent, fontSize = 13.sp)
@@ -218,19 +216,18 @@ fun CollectionScreen(key: String, title: String, entry: FocusRequester) {
 @Composable
 fun CollectionsScreen(entry: FocusRequester) {
     val pal = LocalPalette.current
-    val lib by Library.data.collectAsState()
+    val lib = shown()
     val profiles by Store.profiles.flow.collectAsState()
-    val items = remember(lib, profiles) {
-        val titles = visibleTitles()
+    val items = if (lib == null) null else worked(lib, profiles) {
+        val titles = lib.games
         val out = ArrayList<Triple<String, String, List<Game>>>()
-        out += Triple("favs", "Favourites", collectionGames("favs", titles))
-        out += Triple("added", "Recently added", collectionGames("added", titles))
-        out += Triple("multi", "More than one player", collectionGames("multi", titles))
-        for (d in listOf("The 1980s", "The 1990s", "The 2000s")) out += Triple("decade:$d", d, collectionGames("decade:$d", titles))
+        out += Triple("favs", "Favourites", collectionGames("favs", lib))
+        out += Triple("added", "Recently added", collectionGames("added", lib))
+        out += Triple("multi", "More than one player", collectionGames("multi", lib))
+        for (d in listOf("The 1980s", "The 1990s", "The 2000s")) out += Triple("decade:$d", d, collectionGames("decade:$d", lib))
         titles.map { it.genre }.filter { it.isNotBlank() }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.take(10).forEach { (genre, _) ->
             out += Triple("genre:$genre", genre, titles.filter { it.genre == genre })
         }
-        Store.profile.collections.forEach { c -> out += Triple("user:${c.id}", c.name, c.games.mapNotNull { Library.visibleGame(it) }) }
         out.filter { it.third.isNotEmpty() }
     }
     Column(Modifier.fillMaxSize().background(pal.bg).padding(start = RailWidth + 52.dp, top = 48.dp)) {
@@ -238,6 +235,8 @@ fun CollectionsScreen(entry: FocusRequester) {
         Spacer(Modifier.height(6.dp))
         Text("Made for you from your library: by decade, by genre and games for more than one player.", style = MaterialTheme.typography.bodyLarge, color = pal.muted)
         Spacer(Modifier.height(30.dp))
+        if (items == null) return
+        LateFocus(entry)
         if (items.isEmpty()) { Text("Add some games and collections appear here.", color = pal.muted, style = MaterialTheme.typography.bodyLarge); return }
         LazyVerticalGrid(GridCells.Adaptive(300.dp), Modifier.fillMaxSize().focusRestorer().focusGroup(), contentPadding = PaddingValues(end = 52.dp, bottom = 60.dp),
             horizontalArrangement = Arrangement.spacedBy(24.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
@@ -322,17 +321,10 @@ fun SearchScreen(entry: FocusRequester) {
     val ctx = LocalContext.current
     var q by rememberSaveable { mutableStateOf("") }
     LaunchedEffect(VoiceSearch.result) { VoiceSearch.result?.let { q = it.lowercase(); VoiceSearch.result = null } }
-    val lib by Library.data.collectAsState()
-    val settings by Store.settings.flow.collectAsState()
-    val titles = remember(lib, settings.region) { Library.titles(Library.visible(lib.games), settings.region).map { it.main } }
-    val results = remember(q, titles) {
-        val k = Titles.key(q)
-        if (k.isBlank()) emptyList() else titles.map { g ->
-            val t = Titles.key(g.title)
-            val score = when { t.startsWith(k) -> 0; t.contains(k) -> 1; Titles.key(g.publisher + g.genre + (g.gameSystem?.name ?: "")).contains(k) -> 2; else -> 9 }
-            g to score
-        }.filter { it.second < 9 }.sortedWith(compareBy({ it.second }, { it.first.title })).map { it.first }.take(60)
-    }
+    val lib = shown()
+    // Looked up as you type, without holding the keyboard up; the last results stay until the new ones are in.
+    val found = worked(q, lib) { q to (lib?.search(q) ?: emptyList()) }
+    val results = found?.second ?: emptyList()
     val voice = remember { Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM).putExtra(RecognizerIntent.EXTRA_PROMPT, "Say a game") }
     val canVoice = remember { voice.resolveActivity(ctx.packageManager) != null }
     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize().background(pal.bg)) {
@@ -354,6 +346,8 @@ fun SearchScreen(entry: FocusRequester) {
             if (q.isBlank()) {
                 Spacer(Modifier.height(80.dp))
                 Text("Start typing and matching games appear here.", color = pal.muted, style = MaterialTheme.typography.bodyLarge)
+            } else if (found == null || results.isEmpty() && found.first != q) {
+                Unit
             } else if (results.isEmpty()) {
                 Spacer(Modifier.height(80.dp))
                 Text("Nothing matches \"$q\".", color = pal.muted, style = MaterialTheme.typography.bodyLarge)
@@ -369,4 +363,3 @@ fun SearchScreen(entry: FocusRequester) {
     }
 }
 
-@Suppress("unused") @Composable private fun RowOf(games: List<Game>) { LazyRow { items(games) { GameTile(it, {}) } } }

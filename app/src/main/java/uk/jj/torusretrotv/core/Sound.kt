@@ -14,8 +14,6 @@ object Sound {
     private var music: MediaPlayer? = null
     private var lastMove = 0L
     private lateinit var app: Context
-    @Volatile var inGame = false
-        set(v) { field = v; syncMusic() }
     @Volatile private var foreground = false
 
     fun init(c: Context) {
@@ -30,7 +28,7 @@ object Sound {
     }
 
     fun play(fx: Fx) {
-        if (!Store.settings.value.uiSounds || inGame) return
+        if (!Store.settings.value.uiSounds) return
         val now = System.currentTimeMillis()
         if (fx == Fx.MOVE) { if (now - lastMove < 45) return; lastMove = now }
         val v = when (fx) { Fx.MOVE -> 0.28f; Fx.SELECT -> 0.45f; Fx.BACK -> 0.4f; Fx.LAUNCH -> 0.6f }
@@ -43,7 +41,7 @@ object Sound {
     fun syncMusic() {
         if (!::app.isInitialized) return
         val s = Store.settings.value
-        val want = s.music && foreground && !inGame
+        val want = s.music && foreground
         if (want) {
             val m = music ?: runCatching {
                 MediaPlayer.create(app, R.raw.music, AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build(), 0)

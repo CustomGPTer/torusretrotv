@@ -61,36 +61,51 @@ object Link {
         return t
     }
 
+    /** Opening, closing and changing the link all happen here, one after another, so they can never cross. */
+    private val work = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "link-work").apply { isDaemon = true } }
+    /** Whether the link should be listening: set as soon as it's asked for, so a start that's still waiting its turn is dropped by a later stop. */
+    @Volatile private var wanted = false
+
     /** A new code: every phone that had the old one is signed out now (open connections are closed) and must scan again. */
     fun newToken() {
         Store.settings.update { it.copy(linkToken = "") }; token(); refreshUrl()
         val rs = remotes.toList(); remotes.clear()
-        Thread { rs.forEach { runCatching { it.send("x") }; it.close() } }.start()
+        rs.forEach { it.send("x"); it.close() }
     }
 
-    /** Starts (or refreshes) the link on a background thread: opening a port is network work. */
+    /** Starts (or refreshes) the link in the background: opening a port is network work. */
     fun start(c: Context) {
         app = c.applicationContext
-        Thread({ synchronized(this) {
-            if (!Store.settings.value.phoneLink) { stop(); return@synchronized }
-            if (http != null) { refreshUrl(); return@synchronized }
-            token()
-            val h = Http(::handle, ::socket)
-            runCatching { h.start(8485..8494) }.onSuccess { http = h }
-            refreshUrl()
-        } }, "link-start").start()
+        wanted = true
+        work.execute {
+            if (!wanted) return@execute
+            if (!Store.settings.value.phoneLink) { shut(); return@execute }
+            if (http == null) {
+                token()
+                val h = Http(::handle, ::socket)
+                runCatching { h.start(8485..8494) }.onSuccess { http = h }
+            }
+            if (!wanted) { shut(); return@execute }
+            address()
+        }
     }
 
     fun stop() {
-        val h = http; http = null; url.value = null
-        val rs = remotes.toList(); remotes.clear()
-        Thread { h?.stop(); rs.forEach { it.close() } }.start()
+        wanted = false; url.value = null
+        work.execute { if (!wanted) shut() }
     }
 
-    fun refreshUrl() {
-        val h = http ?: run { url.value = null; return }
-        Thread { url.value = Http.address()?.let { "http://$it:${h.port}/?k=${token()}" } }.start()
+    private fun shut() {
+        val h = http; http = null; url.value = null
+        val rs = remotes.toList(); remotes.clear()
+        rs.forEach { it.close() }; h?.stop()
     }
+
+    fun refreshUrl() { work.execute(::address) }
+    private fun address() { val h = http; url.value = if (h == null) null else Http.address()?.let { "http://$it:${h.port}/?k=${token()}" } }
+
+    /** Whether the link is listening now. (For tests: after everything asked for so far has been done.) */
+    internal fun listening(): Boolean = work.submit<Boolean> { http != null }.get()
 
     fun setPlaying(g: Game?) { playing.value = g; broadcast() }
 
@@ -160,8 +175,13 @@ button{margin-top:14px;width:100%;height:52px;border:0;border-radius:26px;font-s
             mapOf("Cache-Control" to "no-store", "Set-Cookie" to "trtv=${token()}; Path=/; Max-Age=31536000; SameSite=Strict"))
     }
 
+    /** What the TV calls itself in its own settings, so two TVs can be told apart on a phone. */
+    private val tvName: String by lazy {
+        runCatching { android.provider.Settings.Global.getString(app.contentResolver, android.provider.Settings.Global.DEVICE_NAME) }.getOrNull()?.trim()?.take(40)?.ifBlank { null } ?: "Torus Retro TV"
+    }
+
     fun info(): JsonObject = buildJsonObject {
-        put("name", Store.settings.value.tvName.ifBlank { "Torus Retro TV" })
+        put("name", tvName)
         put("version", BuildConfig.VERSION_NAME)
         put("games", Library.data.value.games.size)
         put("padPorts", "${PAD_PORTS_FROM}-${PAD_PORTS_FROM + 4}")
@@ -242,7 +262,7 @@ button{margin-top:14px;width:100%;height:52px;border:0;border-radius:26px;font-s
         // Replacing a file already on the TV only when the phone said so (after asking the player).
         if (out.exists() && r.query["replace"] != "1") return refuse("$name is already on the TV.", 409, exists = true)
         val free = StatFs(dir.path).availableBytes
-        if (size > 0 && size > free - 300L * 1024 * 1024) return refuse("There isn't room on the TV for $name. Use a USB drive or network folder for big games.", 413)
+        if (size > 0 && size > free - (if (size > 100L * 1024 * 1024) 300L else 20L) * 1024 * 1024) return refuse("There isn't room on the TV for $name. Use a USB drive or network folder for big games.", 413)
         // Each transfer has its own temporary file, so two phones sending the same name can't mix them up.
         val tmp = File(dir, ".$name.${java.util.UUID.randomUUID().toString().take(8)}.part")
         var done = 0L; var last = 0L

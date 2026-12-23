@@ -25,10 +25,16 @@ class PhonePads(private val input: Input, private val onButtons: (player: Int, m
         runCatching { h.start(Link.PAD_PORTS_FROM..Link.PAD_PORTS_FROM + 4) }.onSuccess { http = h }
     }
 
-    fun stop() { phones.forEach { runCatching { it.send("x") }; it.close() }; phones.clear(); http?.stop(); http = null }
+    /** Tells every phone the game has gone, then stops listening. With [wait] (not on the screen's thread), once they've been told. */
+    fun stop(wait: Boolean = false) {
+        val all = phones.toList(); phones.clear()
+        all.forEach { it.send("x"); it.close() }
+        if (wait) all.forEach { it.awaitClosed(400) }
+        http?.stop(); http = null
+    }
 
     /** Tells every phone whether the pause menu is up (they show OK and Back while it is). */
-    fun menu(open: Boolean) { menuOpen = open; val m = if (open) "M1" else "M0"; phones.forEach { runCatching { it.send(m) } } }
+    fun menu(open: Boolean) { menuOpen = open; val m = if (open) "M1" else "M0"; phones.forEach { it.send(m) } }
 
     val count: Int get() = phones.size
 
@@ -38,7 +44,7 @@ class PhonePads(private val input: Input, private val onButtons: (player: Int, m
         val device = -100 - ids.incrementAndGet()
         val port = input.portFor(device)
         // Full: say so (not "the game ended"), so the phone can offer to try again when a player leaves.
-        if (port < 0) { runCatching { ws.send("F") }; ws.close(); return }
+        if (port < 0) { ws.send("F"); ws.close(); return }
         val player = port + 1
         phones += ws
         ws.send("p$player")
@@ -66,5 +72,4 @@ class PhonePads(private val input: Input, private val onButtons: (player: Int, m
         }
     }
 
-    @Suppress("unused") private val sys = system
 }

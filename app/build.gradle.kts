@@ -17,9 +17,12 @@ android {
     defaultConfig {
         applicationId = "uk.jj.torusretrotv"
         minSdk = 28
-        targetSdk = 36
-        versionCode = 11
-        versionName = "1.0.7"
+        // 29 on purpose. From 30 Android gives an app its normal "Allow access" box only for photos, video and music, and
+        // most TVs have neither a folder picker nor an All files access screen, so games on a USB drive couldn't be
+        // reached at all. At 29, with requestLegacyExternalStorage, that box opens the whole drive on every version.
+        targetSdk = 29
+        versionCode = 12
+        versionName = "1.0.8"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         buildConfigField("String", "SITE_PAGE", "\"https://torusapps.com/torusretrotv/\"")
         externalNativeBuild { cmake { arguments += listOf("-DANDROID_STL=c++_static"); cppFlags += listOf("-std=c++17") } }
@@ -63,7 +66,7 @@ android {
         resources { excludes += listOf("META-INF/*.kotlin_module", "META-INF/DEPENDENCIES", "META-INF/LICENSE*", "META-INF/NOTICE*", "META-INF/INDEX.LIST", "META-INF/versions/9/OSGI-INF/MANIFEST.MF") }
     }
     testOptions { unitTests { isIncludeAndroidResources = true; isReturnDefaultValues = true } }
-    lint { abortOnError = false; checkReleaseBuilds = false }
+    lint { abortOnError = false; checkReleaseBuilds = false; disable += "ExpiredTargetSdkVersion" }
     dependenciesInfo { includeInApk = false; includeInBundle = false }
 }
 

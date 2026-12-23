@@ -1,5 +1,6 @@
 package uk.jj.torusretrotv.ui
 
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -110,6 +111,18 @@ object Actions {
         }
     }
 
+    /** From the game's page: deletes everything the profile in use has saved for it, after asking. */
+    fun deleteSaves(g: Game, done: () -> Unit) {
+        val who = Store.profile.name
+        Confirm.show(Confirm.Ask("Delete $who's saves for ${g.title}?", "The place to resume from, every slot and the in-game save go from this TV for good. The game stays, and so do other profiles' saves.", "Delete saves", danger = true) {
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) { Saves.deleteGame(g) }
+                Toast.show(if (ok) "Saves deleted" else "Some saves couldn't be deleted. Try again.")
+                done()
+            }
+        })
+    }
+
     fun useResume(g: Game, slot: Int = 0, fresh: Boolean = false, chosen: Boolean = false): Boolean {
         val mode = Store.settings.value.resume
         if (fresh || slot > 0 || mode == uk.jj.torusretrotv.core.ResumeMode.OFF || !Saves.hasResume(g)) return false
@@ -131,8 +144,8 @@ object Actions {
         val ext = g.fileName.substringAfterLast('.', "").lowercase()
         val need = when { g.system == "nes" && ext == "fds" -> "disksys.rom"; g.system == "n64" && ext == "ndd" -> "IPL.n64"; else -> return null }
         val sys = g.gameSystem ?: return null
-        val st = uk.jj.torusretrotv.library.BiosFiles.status(sys).firstOrNull { it.bios.file == need } ?: return null
-        return if (st.present) null else "This disk game needs the ${st.bios.label.substringBefore(" (")} file ($need). Put it on your USB drive and look for new games, then try again."
+        val bios = sys.bios.firstOrNull { it.file == need } ?: return null
+        return if (uk.jj.torusretrotv.library.BiosFiles.present(bios)) null else "This disk game needs the ${bios.label.substringBefore(" (")} file ($need). Put it on your USB drive and look for new games, then try again."
     }
     fun toggleFav(g: Game) {
         val had = g.id in Store.profile.favourites
@@ -152,15 +165,22 @@ fun GameScreen(id: String, entry: FocusRequester) {
     val g = remember(lib, id, profiles) { Library.visibleGame(id) } ?: run { EmptyState("Game not found", "It may have been removed from the library, or isn't available on this profile."); return }
     var choosing by remember(id) { mutableStateOf(false) }
     BackHandler(enabled = choosing) { choosing = false }
+    val kids = Store.profile.kids
+    if (g.system == Scanner.UNSORTED && kids) { EmptyState(g.title, "A grown-up needs to pick this game's system first, from their own profile."); return }
     if (g.system == Scanner.UNSORTED || choosing) { ChooseSystem(g, entry, change = g.system != Scanner.UNSORTED) { choosing = false }; return }
     val sys = g.gameSystem!!
-    val versions = remember(lib, settings.region, profiles) { Library.titles(Library.visible(lib.games.filter { it.group == g.group }), settings.region).firstOrNull()?.versions ?: listOf(g) }
+    val versions = shown()?.versions(id)?.ifEmpty { null } ?: listOf(g)
     val fav = remember(profiles, id) { id in Store.profile.favourites }
-    val hasResume = remember(id, profiles, settings.resume) { settings.resume != uk.jj.torusretrotv.core.ResumeMode.OFF && Saves.hasResume(g) }
+    // Goes up when a game ends, so what's offered below is always from after the last time it was played.
     val v by Covers.version.collectAsState()
+    /** Goes up when saves are swapped or deleted here. */
     var swaps by remember(id) { mutableStateOf(0) }
+    val hasResume = remember(id, profiles, settings.resume, v, swaps) { settings.resume != uk.jj.torusretrotv.core.ResumeMode.OFF && Saves.hasResume(g) }
     val box = remember(g.id, v) { Covers.local(g, Covers.Kind.BOX) }
-    LaunchedEffect(g.id) { Covers.fetch(listOf(g), listOf(Covers.Kind.BOX, Covers.Kind.SNAP, Covers.Kind.TITLE)); runCatching { entry.requestFocus() } }
+    LaunchedEffect(g.id) { Covers.fetch(listOf(g), listOf(Covers.Kind.BOX, Covers.Kind.SNAP, Covers.Kind.TITLE)) }
+    val saved = remember(id, profiles, v, swaps) { Saves.any(g) }
+    // Buttons come and go with the saves (Play becomes Resume after a game, Delete saves goes once used): the remote stays on the main one.
+    LaunchedEffect(g.id, hasResume, saved) { kotlinx.coroutines.delay(60); runCatching { entry.requestFocus() } }
 
     BoxWithConstraints(Modifier.fillMaxSize().background(pal.bg)) {
         val artW = maxWidth * 0.26f
@@ -184,11 +204,11 @@ fun GameScreen(id: String, entry: FocusRequester) {
                     if (hasResume) {
                         PillButton("Resume", Icons.Rounded.PlayArrow, { Actions.play(g, chosen = true) }, primary = true, requester = entry)
                         PillButton("Start again", Icons.Rounded.Replay, { Actions.play(g, fresh = true) })
-                    } else PillButton("Play", Icons.Rounded.PlayArrow, { Actions.play(g, fresh = true) }, primary = true, requester = entry)
+                    } else PillButton("Play", Icons.Rounded.PlayArrow, { Actions.play(g) }, primary = true, requester = entry)
                     RoundButton(if (fav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, { Actions.toggleFav(g) }, active = fav,
                         label = if (fav) "Remove from favourites" else "Add to favourites")
-                    // Game options: the wrong system can be put right here, for any game.
-                    RoundButton(Icons.Rounded.Tune, { choosing = true }, label = "Change which system this game is for")
+                    // Game options: the wrong system can be put right here, for any game (by a grown-up: it changes the game for everyone).
+                    if (!kids) RoundButton(Icons.Rounded.Tune, { choosing = true }, label = "Change which system this game is for")
                     // A grown-up can let one game through on Kids profiles whatever its rating.
                     if (!Store.profile.kids && Store.profiles.value.list.any { it.kids }) {
                         val allowed = Store.profiles.value.list.filter { it.kids }.all { g.id in it.approved }
@@ -200,7 +220,7 @@ fun GameScreen(id: String, entry: FocusRequester) {
                 }
                 Spacer(Modifier.height(30.dp))
                 Details(g)
-                val slots = remember(id, profiles) { Saves.slots(g) }
+                val slots = remember(id, profiles, v, swaps) { Saves.slots(g) }
                 if (slots.isNotEmpty()) {
                     Spacer(Modifier.height(26.dp))
                     SectionTitle("Saved games", extra = "${slots.size}")
@@ -208,10 +228,14 @@ fun GameScreen(id: String, entry: FocusRequester) {
                         items(slots, key = { it.first }) { (n, at) -> SlotTile(g, n, at) }
                     }
                 }
-                if (remember(id, profiles, v, swaps) { EarlierSaves.any(g) }) {
+                val swappable = remember(id, profiles, v, swaps) { EarlierSaves.any(g) }
+                if (saved) {
                     Spacer(Modifier.height(26.dp))
-                    SectionTitle("In-game saves")
-                    PillButton("Swap in-game save", Icons.Rounded.Replay, { Actions.pickSave(g) { swaps++ } })
+                    SectionTitle("Your saves for this game")
+                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        if (swappable) PillButton("Swap in-game save", Icons.Rounded.Replay, { Actions.pickSave(g) { swaps++ } })
+                        PillButton("Delete saves", Icons.Rounded.Delete, { Actions.deleteSaves(g) { swaps++ } })
+                    }
                 }
                 if (versions.size > 1) {
                     Spacer(Modifier.height(26.dp))

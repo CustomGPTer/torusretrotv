@@ -144,7 +144,9 @@ fun GameTile(
 fun ContinueTile(g: Game, lastPlayed: Long, onClick: () -> Unit, modifier: Modifier = Modifier, onFocus: ((Boolean) -> Unit)? = null, onLong: (() -> Unit)? = null, requester: FocusRequester? = null) {
     val pal = LocalPalette.current
     val v by Covers.version.collectAsState()
-    val shot = remember(g.id, v) { uk.jj.torusretrotv.emu.Saves.resumeShot(g) ?: Covers.local(g, Covers.Kind.SNAP) }
+    // With resume switched off, or nothing saved, the tile opens the game's page instead of carrying on.
+    val resumes = remember(g.id, v) { uk.jj.torusretrotv.core.Store.settings.value.resume != uk.jj.torusretrotv.core.ResumeMode.OFF && uk.jj.torusretrotv.emu.Saves.hasResume(g) }
+    val shot = remember(g.id, v) { (if (resumes) uk.jj.torusretrotv.emu.Saves.resumeShot(g) else null) ?: Covers.local(g, Covers.Kind.SNAP) }
     val sys = g.gameSystem
     var focused by remember { mutableStateOf(false) }
     Column(modifier.width(262.dp)) {
@@ -159,7 +161,7 @@ fun ContinueTile(g: Game, lastPlayed: Long, onClick: () -> Unit, modifier: Modif
                 }
                 Spacer(Modifier.width(10.dp))
                 Column {
-                    Text("Resume", color = Color.White, fontWeight = FontWeight.Bold, fontFamily = Outfit, fontSize = 14.sp)
+                    Text(if (resumes) "Resume" else "Play again", color = Color.White, fontWeight = FontWeight.Bold, fontFamily = Outfit, fontSize = 14.sp)
                     Text(Fmt.ago(lastPlayed), color = Color.White.copy(alpha = 0.7f), fontFamily = Outfit, fontSize = 12.sp)
                 }
             }

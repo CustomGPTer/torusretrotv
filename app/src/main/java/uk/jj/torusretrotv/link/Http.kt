@@ -41,9 +41,12 @@ class Response(val status: Int = 200, val type: String = "text/plain; charset=ut
 class WebSocket internal constructor(private val socket: Socket, private val inp: InputStream, private val out: OutputStream) {
     @Volatile var open = true; private set
     private val lock = Any()
+    /** Everything sent goes out from here, in order, so it can be asked for from any thread. (Android refuses network work on the screen's thread, and would drop the phone.) */
+    private val sender = Executors.newSingleThreadExecutor { r -> Thread(r, "link-send").apply { isDaemon = true } }
 
-    fun send(text: String) {
-        if (!open) return
+    fun send(text: String) { if (open) runCatching { sender.execute { write(text) } } }
+
+    private fun write(text: String) {
         val data = text.toByteArray()
         val head = ByteArrayOutputStream()
         head.write(0x81)
@@ -52,7 +55,7 @@ class WebSocket internal constructor(private val socket: Socket, private val inp
             data.size < 65536 -> { head.write(126); head.write(data.size shr 8); head.write(data.size and 0xFF) }
             else -> { head.write(127); for (i in 7 downTo 0) head.write(((data.size.toLong() shr (8 * i)) and 0xFF).toInt()) }
         }
-        runCatching { synchronized(lock) { out.write(head.toByteArray()); out.write(data); out.flush() } }.onFailure { close() }
+        runCatching { synchronized(lock) { out.write(head.toByteArray()); out.write(data); out.flush() } }.onFailure { runCatching { socket.close() } }
     }
 
     /** Reads the next text message, or null when the socket closes. Pings are answered here. */
@@ -81,7 +84,15 @@ class WebSocket internal constructor(private val socket: Socket, private val inp
 
     private fun readFully(b: ByteArray) { var got = 0; while (got < b.size) { val r = inp.read(b, got, b.size - got); if (r < 0) throw SocketException("closed"); got += r } }
 
-    fun close() { if (!open) return; open = false; runCatching { synchronized(lock) { out.write(byteArrayOf(0x88.toByte(), 0)); out.flush() } }; runCatching { socket.close() } }
+    /** Says goodbye and closes, after everything already asked for has gone out. */
+    fun close() {
+        synchronized(this) { if (!open) return; open = false }
+        runCatching { sender.execute { runCatching { synchronized(lock) { out.write(byteArrayOf(0x88.toByte(), 0)); out.flush() } }; runCatching { socket.close() } } }
+        sender.shutdown()
+    }
+
+    /** Waits a moment for a [close] to finish. Not for the screen's thread. */
+    fun awaitClosed(ms: Long) { runCatching { sender.awaitTermination(ms, java.util.concurrent.TimeUnit.MILLISECONDS) } }
 }
 
 /**
@@ -108,7 +119,12 @@ class Http(private val handler: (Request) -> Response, private val sockets: (Req
     /** Open connections (pages, WebSockets), closed with the server so nothing keeps talking after it stops. */
     private val open = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<Socket, Boolean>())
 
-    fun stop() { runCatching { server?.close() }; server = null; open.toList().forEach { runCatching { it.close() } }; open.clear() }
+    /** Stops listening at once. Connections already open get a moment to say goodbye first. */
+    fun stop() {
+        runCatching { server?.close() }; server = null
+        val left = open.toList(); open.clear()
+        if (left.isNotEmpty()) pool.execute { runCatching { Thread.sleep(400) }; left.forEach { runCatching { it.close() } } }
+    }
 
     private fun accept(s: ServerSocket) {
         while (!s.isClosed) {

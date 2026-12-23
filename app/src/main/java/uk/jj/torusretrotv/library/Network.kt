@@ -160,11 +160,11 @@ object Smb {
 }
 
 /** A file or folder in a network share. */
-class SmbNode(val addr: Smb.Address, override val name: String, override val size: Long, override val isDir: Boolean) : Node() {
+class SmbNode(val addr: Smb.Address, override val name: String, override val size: Long, override val isDir: Boolean, override val modified: Long = 0) : Node() {
     override val location: String get() = addr.toString()
     override fun children(): List<Node> = Smb.retry(addr) { it.list(addr.win) }.filter { it.fileName != "." && it.fileName != ".." }.map { f ->
         val dir = f.fileAttributes and FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value != 0L
-        SmbNode(addr.child(f.fileName), f.fileName, f.endOfFile, dir)
+        SmbNode(addr.child(f.fileName), f.fileName, f.endOfFile, dir, runCatching { f.lastWriteTime.toEpochMillis() }.getOrDefault(0))
     }
     override fun open(): InputStream = Smb.stream(addr)
     override fun bytes(): Bytes = SmbBytes(Smb.openRead(addr), size)

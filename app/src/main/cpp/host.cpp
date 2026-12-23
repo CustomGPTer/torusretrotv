@@ -92,7 +92,7 @@ template <typename T> void takeDisk(const T& c) {
 }
 // Controller types the engine offers per port (from SET_CONTROLLER_INFO), and the one Kotlin asked for by name.
 std::vector<std::vector<std::pair<std::string, unsigned>>> portTypes;
-std::string deviceHint;
+std::string deviceHints[4];                 // by port
 unsigned rotation = 0;
 double displayHz = 60.0;
 
@@ -164,8 +164,10 @@ int ffSpeed = 1;
 bool rewinding = false;
 bool runAhead = false;
 std::vector<uint8_t> pendingState; // a saved game waiting for the engine to finish starting
-int pendingTries = 0;
-// What happened to the last load: 0 nothing pending, 1 applied, 2 still waiting, -1 the engine refused it.
+constexpr double PENDING_LIMIT = 60; // seconds of running time it's given: slow TVs and big games can need most of it
+double pendingLeft = 0;
+// What happened to the last load: 0 nothing pending, 1 applied, 2 still waiting, -1 the engine refused it, -2 the
+// engine was still starting when the time ran out (so the save itself may be fine).
 std::atomic<int> loadResult{0};
 
 // ------------------------------------------------------------------ rewind
@@ -410,9 +412,9 @@ aaudio_data_callback_result_t audioOut(AAudioStream*, void*, void* audioData, in
     return AAUDIO_CALLBACK_RESULT_CONTINUE;
 }
 
-void startAudio() {
+bool openAudio() {
     AAudioStreamBuilder* b = nullptr;
-    if (AAudio_createStreamBuilder(&b) != AAUDIO_OK) return;
+    if (AAudio_createStreamBuilder(&b) != AAUDIO_OK) return false;
     AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_FLOAT);
     AAudioStreamBuilder_setChannelCount(b, 2);
     AAudioStreamBuilder_setSampleRate(b, OUT_RATE);
@@ -423,20 +425,46 @@ void startAudio() {
     AAudioStreamBuilder_setDataCallback(b, audioOut, nullptr);
     // A disconnected output (HDMI, Bluetooth) or a failed start: reopen from the GL thread, never from the callback.
     AAudioStreamBuilder_setErrorCallback(b, [](AAudioStream*, void*, aaudio_result_t) { audioBroken.store(true); }, nullptr);
-    if (AAudioStreamBuilder_openStream(b, &stream) == AAUDIO_OK) {
-        if (AAudioStream_requestStart(stream) != AAUDIO_OK) { AAudioStream_close(stream); stream = nullptr; audioBroken.store(true); }
-    } else { stream = nullptr; audioBroken.store(true); }
+    if (AAudioStreamBuilder_openStream(b, &stream) != AAUDIO_OK) stream = nullptr;
+    else if (AAudioStream_requestStart(stream) != AAUDIO_OK) { AAudioStream_close(stream); stream = nullptr; }
     AAudioStreamBuilder_delete(b);
+    return stream != nullptr;
 }
 
-void stopAudio() { if (stream) { AAudioStream_requestStop(stream); AAudioStream_close(stream); stream = nullptr; } }
+void closeAudio() { if (stream) { AAudioStream_requestStop(stream); AAudioStream_close(stream); stream = nullptr; } }
 #else
 std::atomic<int64_t> audioFramesOut{0};
-void startAudio() {}
-void stopAudio() {}
+int audioOpens = 0;            // how often the host tried to open the sound (for the checks)
+bool audioFails = false;       // the checks can make it fail
+bool openAudio() { audioOpens++; return !audioFails; }
+void closeAudio() {}
 /** Desktop: pretend a sound card took everything that was queued. */
 void drainAudio() { int64_t h = rHead.load(); if (flushAudio.exchange(false)) rTail.store(h); audioFramesOut += h - rTail.load(); rTail.store(h); }
 #endif
+
+// The output stream is wanted while the game is on screen (not in the background). When it breaks or won't open, the
+// first try to get it back is at once; after that the wait doubles from one second to ten, so a TV with no sound
+// output for the moment plays on silently instead of stuttering.
+bool audioWanted = false, audioOpen = false;
+double audioClock = 0, audioNext = 0, audioWait = 0, audioSince = 0;
+void tryAudio() {
+    if (!audioWanted || audioOpen || audioClock < audioNext) return;
+    if (openAudio()) { audioOpen = true; audioSince = audioClock; return; }
+    audioWait = audioWait > 0 ? std::min(audioWait * 2, 10.0) : 1;
+    audioNext = audioClock + audioWait;
+}
+void startAudio() { audioWanted = true; audioWait = 0; audioNext = 0; tryAudio(); }
+void stopAudio() { audioWanted = false; if (audioOpen) { closeAudio(); audioOpen = false; } audioBroken.store(false); }
+void keepAudio(double dt) {
+    audioClock += dt;
+    if (audioBroken.exchange(false) && audioOpen) {
+        closeAudio(); audioOpen = false;
+        // One that breaks as soon as it opens counts as not opening.
+        if (audioClock - audioSince > 2) { audioWait = 0; audioNext = 0; }
+        else { audioWait = audioWait > 0 ? std::min(audioWait * 2, 10.0) : 1; audioNext = audioClock + audioWait; }
+    }
+    tryAudio();
+}
 
 // ------------------------------------------------------------------ input callbacks
 void input_poll() {}
@@ -646,7 +674,10 @@ template <typename T> bool sym(T& f, const char* name) { f = (T)dlsym(core.lib, 
 // ================================================================== host API (used by the JNI layer and the desktop checks)
 namespace host {
 
+void close();
+
 bool open(const std::string& corePath, const std::string& sys, const std::string& save, const std::map<std::string, std::string>& opts) {
+    if (loaded) close(); // never two engines at once, whatever state the last game was left in
     systemDir = sys; saveDir = save; options = opts;
     coreName = corePath.substr(corePath.find_last_of('/') + 1);
     core.lib = dlopen(corePath.c_str(), RTLD_NOW | RTLD_LOCAL);
@@ -699,12 +730,12 @@ std::string load(const std::string& path) {
     gameLoaded = true;
     core.get_system_av_info(&av);
     srcRate = av.timing.sample_rate > 0 ? av.timing.sample_rate : 44100;
-    // Each port gets the controller type asked for by name (a DualShock for PlayStation analogue games), if offered.
+    // Each port gets the controller type asked for by name (a DualShock, a multi-player adapter), if the engine offers it.
     for (unsigned p = 0; p < 4; p++) {
         unsigned dev = RETRO_DEVICE_JOYPAD;
-        if (!deviceHint.empty() && p < portTypes.size()) for (auto& t : portTypes[p]) {
+        if (!deviceHints[p].empty() && p < portTypes.size()) for (auto& t : portTypes[p]) {
             std::string d = t.first; for (auto& ch : d) ch = (char)tolower(ch);
-            if (d.find(deviceHint) != std::string::npos) { dev = t.second; break; }
+            if (d.find(deviceHints[p]) != std::string::npos) { dev = t.second; break; }
         }
         core.set_controller_port_device(p, dev);
     }
@@ -720,11 +751,12 @@ std::string load(const std::string& path) {
 
 void step(double dt) {
     if (!gameLoaded) { draw(); return; }
+    keepAudio(dt);
+    const double real = dt;
     if (dt > 0.25) dt = 0.25;
-    if (audioBroken.exchange(false)) { stopAudio(); startAudio(); }
     if (!pendingState.empty()) {
         if (core.unserialize(pendingState.data(), pendingState.size())) { pendingState.clear(); pendingState.shrink_to_fit(); loadResult.store(1); dropQueuedAudio(); }
-        else if (--pendingTries <= 0) { pendingState.clear(); pendingState.shrink_to_fit(); loadResult.store(-1); }
+        else if (!paused && (pendingLeft -= real) <= 0) { pendingState.clear(); pendingState.shrink_to_fit(); loadResult.store(-2); }
     }
     if (!paused) {
         double fps = av.timing.fps > 1 ? av.timing.fps : 60.0;
@@ -746,9 +778,11 @@ void step(double dt) {
         } else {
             acc += dt * fps;
             int n = (int)acc;
-            // Displays a touch faster or slower than the game: allow a frame either way, never a burst. After a stall,
-            // what couldn't be caught up is dropped (keeping the remainder never below zero, so the next frame still runs).
-            if (n > 2) { n = 2; acc = 0; } else acc -= n;
+            // Displays a touch faster or slower than the game: allow a frame either way, never a burst (a TV left at
+            // 24 or 25 Hz needs three per refresh to keep up). After a stall, what couldn't be caught up is dropped
+            // (keeping the remainder never below zero, so the next frame still runs).
+            const int most = std::max(2, (int)std::ceil(fps / displayHz));
+            if (n > most) { n = most; acc = 0; } else acc -= n;
             for (int i = 0; i < n; i++) { runFrame(); rewindCapture(); }
             ffAcc = 0; rwAcc = 0;
         }
@@ -782,7 +816,10 @@ void setPaused(bool p) { paused = p; muted.store(p); if (!p) lastTick = std::chr
 void setFastForward(int speed) { ffSpeed = speed < 1 ? 1 : speed; ffAcc = 0; }
 void setRewinding(bool r) { bool now = r && rw.enabled; if (now != rewinding) dropQueuedAudio(); rewinding = now; rwAcc = 0; }
 void setDisplayRate(double hz) { if (hz > 20 && hz < 400) displayHz = hz; }
-void setDeviceHint(const std::string& h) { deviceHint = h; }
+/** The controller type for one port (0 to 3), by part of the engine's own name for it, in lower case. */
+void setDeviceHint(int port, const std::string& h) { if (port >= 0 && port < 4) deviceHints[port] = h; }
+/** The game has gone into the background (or come back): the sound output is given up, not just silent. */
+void background(bool away) { if (away) stopAudio(); else if (gameLoaded) startAudio(); }
 void configure(int lk, bool rewind, bool ahead, float aspect) {
     look = lk; userAspect = aspect; runAhead = ahead;
     if (rw.enabled != rewind) { rw.enabled = rewind; clearRewind(); }
@@ -804,7 +841,8 @@ bool saveState(std::vector<uint8_t>& out) {
 }
 
 /**
- * Puts a saved game in. 1 = in, -1 = the engine refused it, 2 = waiting for the engine to finish starting (watch [loadResult]).
+ * Puts a saved game in. 1 = in, -1 = the engine refused it, 2 = waiting for the engine to finish starting (watch
+ * [loadResult], which ends as 1, -1 or, when the engine never finished starting in time, -2).
  * A new load always replaces one still waiting, so an older choice can never land on top of a newer one.
  */
 int loadState(const uint8_t* data, size_t n) {
@@ -816,7 +854,7 @@ int loadState(const uint8_t* data, size_t n) {
     if (ok) { clearRewind(); dropQueuedAudio(); loadResult.store(1); return 1; }
     if (!haveFrame) {
         // Some engines (PSP) finish starting the game over the first few seconds; try again each frame until then.
-        pendingState.assign(data, data + n); pendingTries = 600;
+        pendingState.assign(data, data + n); pendingLeft = PENDING_LIMIT;
         loadResult.store(2);
         return 2;
     }
@@ -908,6 +946,11 @@ void close() {
     stopAudio();
     if (gameLoaded) { if (hw.on && hw.cb.context_destroy) hw.cb.context_destroy(); core.unload_game(); gameLoaded = false; }
     if (loaded) { core.deinit(); loaded = false; }
+    // Nothing of this game is left for the next one.
+    pendingState.clear(); loadResult.store(0); clearRewind();
+    haveFrame = false; frameW = frameH = 0; frameFromHw = false; hw = HW{}; rotation = 0; av = {};
+    keyboardCb = nullptr; haveDisk = false; disk = Disk{}; portTypes.clear(); optionDefaults.clear(); optionsChanged = true;
+    pixFmt = RETRO_PIXEL_FORMAT_0RGB1555; paused = false; rewinding = false; ffSpeed = 1;
 }
 
 } // namespace host
@@ -915,12 +958,40 @@ void close() {
 #ifdef __ANDROID__
 // ================================================================== JNI
 namespace {
-std::string jstr(JNIEnv* e, jstring s) { if (!s) return ""; const char* c = e->GetStringUTFChars(s, nullptr); std::string r(c); e->ReleaseStringUTFChars(s, c); return r; }
+/** Java text as ordinary UTF-8. (GetStringUTFChars writes emoji its own way, which no file name on a drive matches.) */
+std::string jstr(JNIEnv* e, jstring s) {
+    if (!s) return "";
+    jsize n = e->GetStringLength(s); std::vector<jchar> u((size_t)n + 1); e->GetStringRegion(s, 0, n, u.data());
+    std::string r;
+    for (jsize i = 0; i < n; i++) {
+        uint32_t c = u[i];
+        if (c >= 0xD800 && c < 0xDC00 && i + 1 < n && u[i + 1] >= 0xDC00 && u[i + 1] < 0xE000) c = 0x10000 + ((c - 0xD800) << 10) + (u[++i] - 0xDC00);
+        if (c < 0x80) r += (char)c;
+        else if (c < 0x800) { r += (char)(0xC0 | c >> 6); r += (char)(0x80 | (c & 63)); }
+        else if (c < 0x10000) { r += (char)(0xE0 | c >> 12); r += (char)(0x80 | (c >> 6 & 63)); r += (char)(0x80 | (c & 63)); }
+        else { r += (char)(0xF0 | c >> 18); r += (char)(0x80 | (c >> 12 & 63)); r += (char)(0x80 | (c >> 6 & 63)); r += (char)(0x80 | (c & 63)); }
+    }
+    return r;
+}
+/** Text from an engine as Java text, whatever bytes are in it (anything that isn't UTF-8 becomes a question mark). */
+jstring text(JNIEnv* e, const std::string& s) {
+    std::vector<jchar> u;
+    for (size_t i = 0; i < s.size();) {
+        auto b = (uint8_t)s[i]; int more = b < 0x80 ? 0 : (b >> 5) == 6 ? 1 : (b >> 4) == 14 ? 2 : (b >> 3) == 30 ? 3 : -1;
+        uint32_t c = more == 1 ? b & 31 : more == 2 ? b & 15 : more == 3 ? b & 7 : b;
+        bool good = more >= 0 && i + (size_t)more < s.size();
+        for (int k = 1; good && k <= more; k++) { auto x = (uint8_t)s[i + (size_t)k]; if ((x & 0xC0) != 0x80) good = false; c = c << 6 | (x & 63); }
+        if (!good) { u.push_back('?'); i++; continue; }
+        i += (size_t)more + 1;
+        if (c >= 0x10000) { c -= 0x10000; u.push_back((jchar)(0xD800 + (c >> 10))); u.push_back((jchar)(0xDC00 + (c & 0x3FF))); } else u.push_back((jchar)c);
+    }
+    return e->NewString(u.data(), (jsize)u.size());
+}
 jbyteArray bytes(JNIEnv* e, const std::vector<uint8_t>& v) { jbyteArray a = e->NewByteArray((jsize)v.size()); e->SetByteArrayRegion(a, 0, (jsize)v.size(), (const jbyte*)v.data()); return a; }
 std::vector<uint8_t> vec(JNIEnv* e, jbyteArray a) { std::vector<uint8_t> v((size_t)e->GetArrayLength(a)); e->GetByteArrayRegion(a, 0, (jsize)v.size(), (jbyte*)v.data()); return v; }
 }
 #define FN(ret, name) extern "C" JNIEXPORT ret JNICALL Java_uk_jj_torusretrotv_emu_Native_##name
-FN(jint, version)(JNIEnv*, jclass) { return 3; }
+FN(jint, version)(JNIEnv*, jclass) { return 4; }
 FN(jboolean, open)(JNIEnv* e, jclass, jstring core, jstring sys, jstring save, jobjectArray keys, jobjectArray vals) {
     std::map<std::string, std::string> o;
     for (jsize i = 0; i < e->GetArrayLength(keys); i++) o[jstr(e, (jstring)e->GetObjectArrayElement(keys, i))] = jstr(e, (jstring)e->GetObjectArrayElement(vals, i));
@@ -928,7 +999,7 @@ FN(jboolean, open)(JNIEnv* e, jclass, jstring core, jstring sys, jstring save, j
 }
 FN(void, glInit)(JNIEnv*, jclass) { host::glInit(); }
 FN(void, resize)(JNIEnv*, jclass, jint w, jint h) { host::resize(w, h); }
-FN(jstring, load)(JNIEnv* e, jclass, jstring p) { auto r = host::load(jstr(e, p)); return r.empty() ? nullptr : e->NewStringUTF(r.c_str()); }
+FN(jstring, load)(JNIEnv* e, jclass, jstring p) { auto r = host::load(jstr(e, p)); return r.empty() ? nullptr : text(e, r); }
 FN(void, frame)(JNIEnv*, jclass) { host::frame(); }
 FN(void, setButtons)(JNIEnv*, jclass, jint p, jint m) { host::setButtons(p, m); }
 FN(void, setAxis)(JNIEnv*, jclass, jint p, jint a, jint v) { host::setAxis(p, a, v); }
@@ -959,7 +1030,8 @@ FN(jint, discIndex)(JNIEnv*, jclass) { return host::discIndex(); }
 FN(jboolean, setDisc)(JNIEnv*, jclass, jint i) { return host::setDisc(i); }
 FN(jfloat, fps)(JNIEnv*, jclass) { return (jfloat)host::fps(); }
 FN(void, setDisplayRate)(JNIEnv*, jclass, jfloat hz) { host::setDisplayRate(hz); }
-FN(void, setDeviceHint)(JNIEnv* e, jclass, jstring h) { host::setDeviceHint(jstr(e, h)); }
-FN(jstring, message)(JNIEnv* e, jclass) { auto m = host::message(); return m.empty() ? nullptr : e->NewStringUTF(m.c_str()); }
+FN(void, setDeviceHint)(JNIEnv* e, jclass, jint p, jstring h) { host::setDeviceHint(p, jstr(e, h)); }
+FN(void, background)(JNIEnv*, jclass, jboolean away) { host::background(away); }
+FN(jstring, message)(JNIEnv* e, jclass) { auto m = host::message(); return m.empty() ? nullptr : text(e, m); }
 FN(void, close)(JNIEnv*, jclass) { host::close(); }
 #endif

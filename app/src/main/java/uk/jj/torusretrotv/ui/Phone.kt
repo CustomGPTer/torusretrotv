@@ -278,36 +278,41 @@ fun buttonName(code: Int): String = when (code) {
 // ---------------------------------------------------------------------------------------------- Network folder
 
 @Composable
-fun AddNetworkScreen(entry: FocusRequester) {
+fun AddNetworkScreen(entry: FocusRequester, change: String? = null) {
     val pal = LocalPalette.current
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var path by remember { mutableStateOf("") }
-    var user by remember { mutableStateOf("") }
+    // Changing one that's already here: its address and name are filled in, and its games and saves stay with it.
+    val old = remember(change) { change?.let { id -> Library.data.value.sources.firstOrNull { it.id == id } } }
+    var path by remember { mutableStateOf(old?.location?.removePrefix("smb:")?.replace('/', '\\') ?: "") }
+    var user by remember { mutableStateOf(old?.user ?: "") }
     var pass by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val url by Link.url.collectAsState()
     Row(Modifier.fillMaxSize().background(pal.bg).padding(start = RailWidth + 52.dp, top = 48.dp, end = 64.dp, bottom = 48.dp)) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-            Text("Network folder", style = MaterialTheme.typography.displayMedium, color = pal.text)
+            Text(if (old != null) "Change network folder" else "Network folder", style = MaterialTheme.typography.displayMedium, color = pal.text)
             Spacer(Modifier.height(6.dp))
-            Text("Play games kept on a NAS or a computer's shared folder. Each game is copied to the TV the first time you play it, then starts instantly.",
+            Text(if (old != null) "For when the computer or the shared folder has a new name or address. Your games, saves and favourites from it all stay."
+                else "Play games kept on a NAS or a computer's shared folder. Each game is copied to the TV the first time you play it, then starts instantly.",
                 style = MaterialTheme.typography.bodyLarge, color = pal.muted, modifier = Modifier.width(760.dp))
             Spacer(Modifier.height(24.dp))
             Column(Modifier.width(760.dp).focusRestorer().focusGroup(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Field("Folder", path, { path = it }, "\\\\192.168.1.20\\Games", entry, KeyboardType.Uri)
                 Field("User name", user, { user = it }, "Leave empty for guest access", null, KeyboardType.Text)
-                Field("Password", pass, { pass = it }, "", null, KeyboardType.Password, secret = true)
+                Field("Password", pass, { pass = it }, if (old != null && old.secret.isNotEmpty()) "Leave empty to keep the one saved" else "", null, KeyboardType.Password, secret = true)
                 Spacer(Modifier.height(4.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    PillButton(if (busy) "Checking…" else "Add folder", Icons.Rounded.CheckCircle, {
+                    PillButton(if (busy) "Checking…" else if (old != null) "Save change" else "Add folder", Icons.Rounded.CheckCircle, {
                         if (busy) return@PillButton
                         busy = true; error = null
                         scope.launch {
-                            val e = Sources.addNetwork(ctx, path, user.trim(), pass)
+                            // The saved password is only used again for the same user name.
+                            val p = if (old != null && pass.isEmpty() && user.trim() == old.user) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { uk.jj.torusretrotv.core.Secret.open(old.secret) } else pass
+                            val e = Sources.addNetwork(ctx, path, user.trim(), p, change = old?.id)
                             busy = false
-                            if (e == null) { Toast.show("Network folder added. Looking for games…"); Nav.back() } else error = e
+                            if (e == null) { Toast.show(if (old != null) "Network folder changed. Checking its games…" else "Network folder added. Looking for games…"); Nav.back() } else error = e
                         }
                     }, primary = true)
                 }
@@ -317,7 +322,7 @@ fun AddNetworkScreen(entry: FocusRequester) {
             Text("Works with SMB 2 and 3 shares: Windows, macOS file sharing, Synology, QNAP, routers with a USB port and most other NAS boxes.",
                 color = pal.faint, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(760.dp))
             val nets = Library.data.collectAsState().value.sources.filter { it.kind == SourceKind.NETWORK }
-            if (nets.isNotEmpty()) {
+            if (nets.isNotEmpty() && old == null) {
                 Spacer(Modifier.height(22.dp)); SectionTitle("Added")
                 nets.forEach { Text("${it.label}  ·  ${it.games} files", color = pal.muted, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(vertical = 3.dp)) }
             }

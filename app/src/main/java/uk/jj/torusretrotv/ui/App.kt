@@ -1,5 +1,6 @@
 package uk.jj.torusretrotv.ui
 
+import androidx.compose.foundation.focusGroup
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
@@ -88,11 +89,18 @@ private fun Main() {
     val kids = remember(profilesNow, settingsNow.profile) { Store.profile.kids }
     LaunchedEffect(kids, route) { if (kids && Nav.restricted(route)) Nav.switch(Tab.HOME) }
     LaunchedEffect(route) { delay(120); runCatching { entry.requestFocus() } }
-    // A question over the screen has gone: the remote goes back to the page's main button, not the corner of the rail.
-    val asking = PickSave.ask != null
+    // A question over the screen has gone: the remote goes back to where it was, else to the page's main button, not the corner of the rail.
+    val asking = PickSave.ask != null || Confirm.ask != null || Parent.asking != null
     var asked by remember { mutableStateOf(false) }
-    LaunchedEffect(asking) { if (asking) asked = true else if (asked) { asked = false; delay(60); runCatching { entry.requestFocus() } } }
-    Box(Modifier.fillMaxSize().background(pal.bg)) {
+    val page = remember { FocusRequester() }
+    LaunchedEffect(asking) {
+        if (asking) { asked = true; runCatching { page.saveFocusedChild() } }
+        else if (asked) { asked = false; delay(60); if (!runCatching { page.restoreFocusedChild() }.getOrDefault(false)) runCatching { entry.requestFocus() } }
+    }
+    // After an update, said once.
+    val ctx = LocalContext.current
+    LaunchedEffect(Unit) { uk.jj.torusretrotv.core.SelfUpdate.justUpdatedFrom(ctx)?.let { delay(1500); Toast.show("Updated to Torus Retro TV ${uk.jj.torusretrotv.BuildConfig.VERSION_NAME}") } }
+    Box(Modifier.fillMaxSize().background(pal.bg).focusRequester(page).focusGroup()) {
         AnimatedContent(route, transitionSpec = { fadeIn(tween(320)) togetherWith fadeOut(tween(200)) }, label = "route") { r ->
             Box(Modifier.fillMaxSize()) {
                 when (r) {
@@ -108,6 +116,7 @@ private fun Main() {
                     Route.Phone -> PhoneScreen(entry)
                     Route.Controllers -> ControllersScreen(entry)
                     Route.AddNetwork -> if (!kids) AddNetworkScreen(entry)
+                    is Route.EditNetwork -> if (!kids) AddNetworkScreen(entry, r.id)
                     is Route.EditProfile -> EditProfileScreen(r.id, entry)
                     is Route.System -> SystemScreen(r.id, entry)
                     is Route.Game -> GameScreen(r.id, entry)

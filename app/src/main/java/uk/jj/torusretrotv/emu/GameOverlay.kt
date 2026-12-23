@@ -236,6 +236,8 @@ private fun Menu(a: GameActivity) {
                     }
                     Panel.CONTROLS -> {
                         OptionRow("Done", "", { panel = Panel.MAIN }, requester = first, compact = true)
+                        if (Players.offered(a.game)) OptionRow("Players 3 and 4", onClick = { a.chooseMultitap(!a.multitap) }, toggle = a.multitap, icon = Icons.Rounded.Gamepad, compact = true,
+                            subtitle = "Plugs in a multitap the next time you start the game. Switch off if controls misbehave.")
                         Controls(a)
                     }
                     Panel.SAVE, Panel.LOAD -> OptionRow("Back", "", { panel = Panel.MAIN }, requester = first, compact = true,

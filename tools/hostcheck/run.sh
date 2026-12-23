@@ -12,7 +12,8 @@ g++ -O1 -std=c++17 -I"$W/inc" -I../../app/src/main/cpp -o "$W/hosttest" hosttest
 cd "$W"
 t() { env "$@"; }
 t ./hosttest memory; t FAKE_TRIM=1 ./hosttest shortsave; t ./hosttest stall; t ./hosttest ff; t ./hosttest audio; t ./hosttest rumble
-t FAKE_REJECT=1 FAKE_NOVIDEO=100000 ./hosttest reject
+t FAKE_REJECT=1 FAKE_NOVIDEO=100000 ./hosttest reject; t FAKE_REJECT_FIRST=900 FAKE_NOVIDEO=100000 ./hosttest late
+t ./hosttest slowtv; t ./hosttest noaudio; t ./hosttest again
 t FAKE_REJECT_FIRST=1 FAKE_NOVIDEO=100000 ./hosttest older
 t ./hosttest rewindmem; t FAKE_STATE=1036288 ./hosttest rewindmem
 t FAKE_REJECT_FIRST=1 ./hosttest runahead; t FAKE_REJECT=1 ./hosttest rewindbad; t ./hosttest rewindreset

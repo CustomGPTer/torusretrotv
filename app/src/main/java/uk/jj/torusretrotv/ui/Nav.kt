@@ -20,6 +20,7 @@ sealed class Route {
     data object Phone : Route()
     data object Controllers : Route()
     data object AddNetwork : Route()
+    data class EditNetwork(val id: String) : Route()
     data class EditProfile(val id: String) : Route()
     data class System(val id: String) : Route()
     data class Game(val id: String) : Route()
@@ -40,7 +41,7 @@ object Nav {
     val current: Route get() = stack.lastOrNull() ?: tab.route
 
     /** Places a Kids profile can't go: settings, adding games and folders, phone setup, controller settings. */
-    fun restricted(r: Route) = r is Route.Settings || r is Route.AddGames || r is Route.AddNetwork || r is Route.Phone || r is Route.Controllers || r is Route.Licences || r is Route.Unsorted
+    fun restricted(r: Route) = r is Route.Settings || r is Route.AddGames || r is Route.AddNetwork || r is Route.EditNetwork || r is Route.Phone || r is Route.Controllers || r is Route.Licences || r is Route.Unsorted
     fun go(r: Route) { if (uk.jj.torusretrotv.core.Store.profile.kids && restricted(r)) return; stack.add(r) }
     fun switch(t: Tab) { stack.clear(); tab = if (uk.jj.torusretrotv.core.Store.profile.kids && restricted(t.route)) Tab.HOME else t }
     fun back(): Boolean {

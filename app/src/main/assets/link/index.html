@@ -47,7 +47,7 @@ label.l { display: block; color: var(--muted); font-size: 14px; margin: 14px 4px
 /* Tabs: docked to the bottom edge. */
 nav.tabs { position: fixed; left: 0; right: 0; bottom: 0; display: flex; background: rgba(12,16,34,.97); border-top: 1px solid var(--line);
   padding-bottom: var(--safe-b); z-index: 20; backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
-nav.tabs button { flex: 1; height: 66px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; color: var(--faint); font-size: 12px; font-weight: 600; }
+nav.tabs button { flex: 1; height: 66px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; color: var(--muted); font-size: 12px; font-weight: 600; }
 nav.tabs button svg { width: 26px; height: 26px; }
 nav.tabs button .pill { width: 58px; height: 32px; border-radius: 16px; display: flex; align-items: center; justify-content: center; transition: background .2s; }
 nav.tabs button.on { color: var(--text); }
@@ -347,7 +347,8 @@ function draw() {
     ${g.cover ? `<img loading="lazy" src="/cover/${g.id}?k=${K}" alt="">` : ""}<div class="shade"></div>
     <span class="ss">${esc(g.short)}</span>${g.fav ? '<span class="fav">♥</span>' : ""}<span class="tt">${esc(g.title)}</span></button>`).join("");
   const none = !list.length; $("noGames").classList.toggle("hidden", !none);
-  $("noGames").innerHTML = games.length ? "Nothing matches." : "No games yet.<br>Send some from the Send tab, or plug a USB drive into the TV.";
+  // The TV does the searching, so an empty list means "no games" only when nothing was being looked for.
+  $("noGames").innerHTML = filter !== "all" || $("q").value.trim() ? "Nothing matches." : "No games yet.<br>Send some from the Send tab, or plug a USB drive into the TV.";
 }
 let sel = null;
 $("grid").onclick = e => { const t = e.target.closest(".tile"); if (!t) return; sel = games.find(g => g.id === t.dataset.id); if (sel) openSheet(); };

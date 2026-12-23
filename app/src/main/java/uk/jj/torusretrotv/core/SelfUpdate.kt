@@ -81,14 +81,23 @@ object SelfUpdate {
         val f = File(dir(ctx), "TorusRetroTV-${e.version}.apk")
         if (f.exists() && verify(ctx, f, e) == null) { file = f; _state.value = State(Phase.READY, e.version, 1f); return }
         val tmp = File(dir(ctx), "download.tmp")
+        // Android makes its own copy while installing, so twice the size is needed for a moment.
+        val need = e.size * 2 + 20L * 1024 * 1024
+        val free = runCatching { android.os.StatFs(dir(ctx).path).availableBytes }.getOrDefault(Long.MAX_VALUE)
+        if (free < need) { _state.value = State(Phase.FAILED, e.version, message = noRoom(need)); return }
         _state.value = State(Phase.DOWNLOADING, e.version, 0f)
         val ok = runCatching { TorusLinks.download(e.url, tmp) { p -> _state.value = State(Phase.DOWNLOADING, e.version, p) } }.isSuccess
-        if (!ok) { tmp.delete(); _state.value = State(Phase.FAILED, e.version, message = "The download stopped. Check the TV's internet and try again."); return }
+        if (!ok) {
+            val full = runCatching { android.os.StatFs(dir(ctx).path).availableBytes }.getOrDefault(Long.MAX_VALUE) < 5L * 1024 * 1024
+            tmp.delete(); _state.value = State(Phase.FAILED, e.version, message = if (full) noRoom(need) else "The download stopped. Check the TV's internet and try again."); return
+        }
         val bad = verify(ctx, tmp, e)
         if (bad != null) { tmp.delete(); _state.value = State(Phase.FAILED, e.version, message = bad); return }
         f.delete(); tmp.renameTo(f); file = f
         _state.value = State(Phase.READY, e.version, 1f)
     }
+
+    private fun noRoom(need: Long) = "The update needs about ${need / (1024 * 1024)} MB free on the TV. Free some space, then try again."
 
     /** Null when the file is exactly the version the signed catalogue describes; otherwise why not. */
     @SuppressLint("PackageManagerGetSignatures")

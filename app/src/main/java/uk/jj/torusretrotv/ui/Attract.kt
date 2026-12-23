@@ -88,11 +88,14 @@ fun AttractWatcher() {
 fun AttractScreen(start: Int = 0, clock: String? = null) {
     val pal = LocalPalette.current
     val light = LocalLightMotion.current
-    val games = remember {
-        val all = Library.visible(Library.data.value.games).filter { it.system != "unsorted" }
+    val lib = shown()
+    // Two looks at the TV's storage for each game, so it's done in the background: the clock shows meanwhile.
+    val ready = worked(lib, on = kotlinx.coroutines.Dispatchers.IO) {
+        val all = (lib?.games ?: emptyList()).filter { it.system != "unsorted" }
         val withArt = all.filter { Covers.local(it, Covers.Kind.SNAP) != null || Covers.local(it, Covers.Kind.BOX) != null }
-        Library.titles(withArt.ifEmpty { all }, Store.settings.value.region).map { it.main }.shuffled(java.util.Random(start.toLong() + 7))
+        withArt.ifEmpty { all }.shuffled(java.util.Random(start.toLong() + 7))
     }
+    val games = ready ?: emptyList()
     var i by remember { mutableIntStateOf(start) }
     var time by remember { mutableStateOf(clock ?: now()) }
     LaunchedEffect(Unit) { while (true) { delay(9000); i++; if (clock == null) time = now() } }
@@ -114,7 +117,7 @@ fun AttractScreen(start: Int = 0, clock: String? = null) {
             Text("TORUS RETRO", color = Color.White.copy(alpha = 0.55f), fontFamily = Outfit, fontWeight = FontWeight.Bold, fontSize = 15.sp, letterSpacing = 4.sp)
         }
         Text("Press any button", Modifier.align(Alignment.BottomEnd).padding(horizontal = 64.dp, vertical = 52.dp), color = Color.White.copy(alpha = 0.45f), style = MaterialTheme.typography.titleSmall)
-        if (g == null) Text("Your games show here once you've added some.", Modifier.align(Alignment.Center), color = pal.muted, style = MaterialTheme.typography.titleLarge)
+        if (g == null && ready != null && lib != null) Text("Your games show here once you've added some.", Modifier.align(Alignment.Center), color = pal.muted, style = MaterialTheme.typography.titleLarge)
     }
 }
 

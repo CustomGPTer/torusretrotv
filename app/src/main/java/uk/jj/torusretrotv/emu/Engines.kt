@@ -22,14 +22,11 @@ object Engines {
     /** Buttons the game itself needs on L2/R2; elsewhere they rewind and fast-forward. */
     fun triggersFree(sys: GameSystem) = sys.id !in setOf("ps1", "n64", "psp")
 
-    /** The controller type each port gets, by part of the engine's own name for it. PlayStation: a DualShock, so analogue games get their sticks. */
-    fun deviceHint(sys: GameSystem): String? = when (sys.id) { "ps1" -> "dualshock"; else -> null }
-
     fun look(sys: GameSystem): Look = Store.settings.value.looks[sys.id]?.let { runCatching { Look.valueOf(it) }.getOrNull() } ?: sys.look
     fun lookCode(l: Look) = when (l) { Look.SHARP -> 0; Look.SMOOTH -> 1; Look.CRT -> 2; Look.LCD -> 3 }
 
     /** Option keys and values exactly as the packaged engines define them (checked against the shipped libraries). */
-    fun options(sys: GameSystem, @Suppress("UNUSED_PARAMETER") game: uk.jj.torusretrotv.library.Game? = null): Map<String, String> = when (sys.id) {
+    fun options(sys: GameSystem, multitap: Boolean = false): Map<String, String> = when (sys.id) {
         "n64" -> mapOf(
             "mupen64plus-rdp-plugin" to "gliden64", "mupen64plus-rsp-plugin" to "hle", "mupen64plus-cpucore" to "dynamic_recompiler",
             "mupen64plus-43screensize" to if (Process.is64Bit()) "960x720" else "640x480", "mupen64plus-aspect" to "4:3",
@@ -42,7 +39,7 @@ object Engines {
             "ppsspp_frameskip" to "0", "ppsspp_auto_frameskip" to "disabled", "ppsspp_texture_filtering" to "Auto",
         )
         "ps1" -> mapOf("pcsx_rearmed_drc" to "enabled", "pcsx_rearmed_bios" to "auto", "pcsx_rearmed_region" to "auto",
-            "pcsx_rearmed_memcard2" to "disabled", "pcsx_rearmed_show_bios_bootlogo" to "disabled", "pcsx_rearmed_frameskip_type" to "disabled")
+            "pcsx_rearmed_memcard2" to "disabled", "pcsx_rearmed_multitap" to (if (multitap) "port 1" else "disabled"), "pcsx_rearmed_show_bios_bootlogo" to "disabled", "pcsx_rearmed_frameskip_type" to "disabled")
         "zx" -> mapOf("fuse_machine" to "Spectrum 128K", "fuse_size_border" to "small", "fuse_auto_load" to "enabled", "fuse_fast_load" to "enabled")
         "amiga" -> mapOf("puae_model" to "auto", "puae_kickstart" to "auto", "puae_video_standard" to "PAL auto", "puae_cpu_compatibility" to "normal",
             "puae_floppy_speed" to "100", "puae_crop" to "auto", "puae_vkbd_theme" to "dark")

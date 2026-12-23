@@ -13,11 +13,9 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
-    <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <uses-permission android:name="android.permission.VIBRATE" />
-    <!-- Games are read where they are, on a USB stick. TVs without a folder picker use file access instead. -->
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <!-- Games are read where they are, on a USB stick: through Android's normal Allow box, or the TV's All files access
+         switch where it wants that as well. Nothing on the stick is ever changed. -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />
     <!-- Torus Retro TV installs its own updates (checked against the signed torusapps.com list). -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -47,16 +45,18 @@
         android:requestLegacyExternalStorage="true"
         android:usesCleartextTraffic="false"
         android:hardwareAccelerated="true"
+        android:enableOnBackInvokedCallback="false"
         android:theme="@style/Theme.TorusRetroTV"
         tools:targetApi="36">
 
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:launchMode="singleTask"
+            android:launchMode="singleTop"
+            android:alwaysRetainTaskState="true"
             android:screenOrientation="landscape"
             android:banner="@drawable/banner"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|locale|layoutDirection|fontScale|colorMode|touchscreen|mcc|mnc"
             android:windowSoftInputMode="adjustNothing">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -67,11 +67,6 @@
             <intent-filter>
                 <action android:name="uk.jj.torusapps.TORUS_APP" />
             </intent-filter>
-            <!-- Picks up a USB stick as soon as it is plugged in. -->
-            <intent-filter>
-                <action android:name="android.intent.action.MEDIA_MOUNTED" />
-                <data android:scheme="file" />
-            </intent-filter>
         </activity>
 
         <!-- Games run in their own process so every engine starts fresh. -->
@@ -81,16 +76,9 @@
             android:process=":game"
             android:screenOrientation="landscape"
             android:launchMode="singleTask"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|locale|layoutDirection|fontScale|colorMode|touchscreen|mcc|mnc"
             android:theme="@style/Theme.TorusRetroTV" />
 
-        <provider
-            android:name="androidx.core.content.FileProvider"
-            android:authorities="${applicationId}.files"
-            android:exported="false"
-            android:grantUriPermissions="true">
-            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/file_paths" />
-        </provider>
         <receiver android:name=".core.UpdateReceiver" android:exported="false" />
     </application>
 </manifest>

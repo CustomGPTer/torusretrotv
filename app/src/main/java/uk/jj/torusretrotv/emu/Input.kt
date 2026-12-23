@@ -18,6 +18,9 @@ object Pad {
  * Super NES layout (B bottom), so they're swapped here so the bottom button is always the bottom button.
  */
 class Input(private val triggersFree: Boolean, private val computer: Boolean = false, private val swapped: Set<String> = emptySet()) {
+    /** How many players the game takes (1 to 4). With one, every controller steers player 1. */
+    @Volatile var limit = 4
+
     enum class Action { MENU, REWIND_ON, REWIND_OFF, FF_ON, FF_OFF, FF_TOGGLE }
 
     private val ports = LinkedHashMap<Int, Int>()
@@ -31,7 +34,7 @@ class Input(private val triggersFree: Boolean, private val computer: Boolean = f
     var onAction: ((Action) -> Unit)? = null
     /** A controller took a player: the player number it steers (1 to 4). */
     var onPlayers: ((Int) -> Unit)? = null
-    /** A controller arrived when all four players were already taken (told once per controller). */
+    /** A controller arrived when every player was already taken (told once per controller). */
     var onFull: (() -> Unit)? = null
     private val refused = HashSet<Int>()
     /** While the pause menu is up, phones' game buttons and sticks are ignored (they steer the menu instead). */
@@ -45,11 +48,12 @@ class Input(private val triggersFree: Boolean, private val computer: Boolean = f
         src and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD || src and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK
     }
 
-    /** The player a controller steers, or -1 when all four players are taken (its input is then ignored, never given to player 1). */
+    /** The player a controller steers, or -1 when every player is taken (its input is then ignored, never given to player 1). */
     @Synchronized fun portFor(deviceId: Int): Int {
         ports[deviceId]?.let { return it }
         if (!isPad(deviceId)) return 0
-        val p = (0..3).firstOrNull { it !in ports.values }
+        if (limit == 1) { val first = ports.isEmpty(); ports[deviceId] = 0; if (first) onPlayers?.invoke(1); return 0 }
+        val p = (0 until limit).firstOrNull { it !in ports.values }
         if (p == null) { if (refused.add(deviceId)) onFull?.invoke(); return -1 }
         refused.remove(deviceId)
         ports[deviceId] = p; onPlayers?.invoke(p + 1)

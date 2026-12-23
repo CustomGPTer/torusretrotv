@@ -86,20 +86,20 @@ data class Shelf(val key: String, val title: String, val games: List<Game>, val 
 fun multiplayer(g: Game): Boolean = g.players >= 2 && (g.gameSystem?.maxPlayers ?: 1) >= 2
 
 /** Builds the home screen's rows from the library and the current profile. */
-fun shelves(titles: List<Title>, maxPerRow: Int = 24): List<Shelf> {
+fun shelves(lib: Shown, maxPerRow: Int = 24): List<Shelf> {
     val p = Store.profile
-    val byId = titles.associateBy { it.id }
-    val all = titles.map { it.main }
+    val byId = lib.byId
+    val all = lib.games
     val out = ArrayList<Shelf>()
     // History and favourites only bring back games this profile may see (a profile made Kids later doesn't get old ones back).
-    val cont = p.recent.mapNotNull { id -> byId[id]?.main ?: Library.visibleGame(id) }.filter { it.system != Scanner.UNSORTED }
+    val cont = p.recent.mapNotNull { id -> byId[id] ?: Library.visibleGame(id) }.distinctBy { it.id }.filter { it.system != Scanner.UNSORTED }
     if (cont.isNotEmpty()) out += Shelf("continue", "Continue playing", cont.take(12), wide = true)
-    val favs = p.favourites.mapNotNull { byId[it]?.main ?: Library.visibleGame(it) }
+    val favs = p.favourites.mapNotNull { byId[it] ?: Library.visibleGame(it) }.distinctBy { it.id }
     if (favs.isNotEmpty()) out += Shelf("favs", "Favourites", favs.take(maxPerRow), more = Route.Collection("favs", "Favourites"))
     val recentAdd = all.filter { it.system != Scanner.UNSORTED }.sortedByDescending { it.added }.take(maxPerRow)
-    if (recentAdd.size >= 6 && titles.size > 12) out += Shelf("added", "Recently added", recentAdd, more = Route.Collection("added", "Recently added"))
+    if (recentAdd.size >= 6 && all.size > 12) out += Shelf("added", "Recently added", recentAdd, more = Route.Collection("added", "Recently added"))
     for (s in Systems.all) {
-        val games = all.filter { it.system == s.id }
+        val games = lib.bySystem[s.id] ?: emptyList()
         if (games.isNotEmpty()) out += Shelf("sys:${s.id}", s.name, games.take(maxPerRow), system = s.id, more = Route.System(s.id), total = games.size)
     }
     val multi = all.filter(::multiplayer)
@@ -117,12 +117,13 @@ fun shelves(titles: List<Title>, maxPerRow: Int = 24): List<Shelf> {
 @Composable
 fun HomeScreen(entry: FocusRequester) {
     val pal = LocalPalette.current
-    val lib by Library.data.collectAsState()
-    val settings by Store.settings.flow.collectAsState()
     val profiles by Store.profiles.flow.collectAsState()
-    val titles = remember(lib.games, settings.region, profiles) { Library.titles(Library.visible(lib.games), settings.region) }
-    if (titles.isEmpty()) { Welcome(entry); return }
-    val rows = remember(titles, profiles) { shelves(titles) }
+    val lib = shown()
+    if (lib != null && lib.titles.isEmpty()) { LateFocus(entry); Welcome(entry); return }
+    val rows = worked(lib, profiles) { lib?.let { shelves(it) } ?: emptyList() }
+    // The first moment after opening, while the rows are put together.
+    if (lib == null || rows.isNullOrEmpty()) { Box(Modifier.fillMaxSize().background(pal.bg)); return }
+    LateFocus(entry)
     var hero by remember { mutableStateOf(rows.firstOrNull()?.games?.firstOrNull()) }
     var pending by remember { mutableStateOf<Game?>(null) }
     LaunchedEffect(pending) { val p = pending ?: return@LaunchedEffect; delay(160); hero = p }
@@ -143,6 +144,10 @@ fun HomeScreen(entry: FocusRequester) {
         }
     }
 }
+
+/** Puts the remote on a page's main button once there is one, for pages that had to wait for their games. */
+@Composable
+fun LateFocus(entry: FocusRequester) { LaunchedEffect(Unit) { delay(60); runCatching { entry.requestFocus() } } }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -247,7 +252,7 @@ fun HeroInfo(g: Game?, modifier: Modifier) {
             Spacer(Modifier.height(12.dp))
             val played = prof.playSeconds[game.id] ?: 0
             val line = when {
-                Saves.hasResume(game) -> "Ready to carry on where you left off · ${Fmt.ago(prof.lastPlayed[game.id] ?: 0)}"
+                Store.settings.value.resume != uk.jj.torusretrotv.core.ResumeMode.OFF && Saves.hasResume(game) -> "Ready to carry on where you left off · ${Fmt.ago(prof.lastPlayed[game.id] ?: 0)}"
                 played > 0 -> "Played for ${Fmt.playTime(played)}"
                 else -> sys?.blurb ?: ""
             }
@@ -276,11 +281,8 @@ fun Welcome(entry: FocusRequester) {
                 if (!Store.profile.kids) PillButton("Add a USB drive", Icons.Rounded.ArrowForward, { Nav.switch(Tab.ADD) }, primary = true, requester = entry)
                 else Text("Ask a grown-up to add games from their profile.", style = MaterialTheme.typography.titleLarge, color = pal.text)
             }
-            Spacer(Modifier.height(40.dp))
-            Text("PLAYS GAMES FROM", style = MaterialTheme.typography.labelMedium, color = pal.faint, letterSpacing = 3.sp)
-            Spacer(Modifier.height(14.dp))
         }
-        LazyRow(Modifier.align(Alignment.BottomStart).padding(bottom = 56.dp), contentPadding = PaddingValues(start = RailWidth + 60.dp, end = 60.dp), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+        LazyRow(Modifier.align(Alignment.BottomStart).padding(bottom = 36.dp), contentPadding = PaddingValues(start = RailWidth + 60.dp, end = 60.dp), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
             items(Systems.all, key = { it.id }) { s ->
                 SystemCard(s.id, 0, { Nav.go(Route.System(s.id)) })
             }

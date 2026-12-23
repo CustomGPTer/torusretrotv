@@ -17,11 +17,12 @@ object Saves {
     private lateinit var root: File
     fun init(c: Context) { root = File(c.filesDir, "saves").apply { mkdirs() } }
 
-    fun dir(g: Game, profile: String = Store.profile.id): File = File(root, "$profile/${g.system}/${g.id}").apply { mkdirs() }
+    /** A game's folder. It's only made when something is saved, so looking at a game never leaves an empty one behind. */
+    fun dir(g: Game, profile: String = Store.profile.id): File = File(root, "$profile/${g.system}/${g.id}")
     fun sram(g: Game): File = File(dir(g), "game.srm")
     fun rtc(g: Game): File = File(dir(g), "game.rtc")
     fun resume(g: Game): File = File(dir(g), "resume.state")
-    /** A moment kept so the game can carry on after the TV threw its picture away (N64, PSP); used once. */
+    /** A moment kept while the game is in the background, so it can carry on if the TV closes it or throws its picture away; used once. */
     fun recover(g: Game): File = File(dir(g), "recover.state")
     /** Marks a resume point that was made before automatic resume was switched off: it's only used if asked for. */
     private fun staleMark(g: Game): File = File(dir(g), "resume.stale")
@@ -40,7 +41,7 @@ object Saves {
     /** All slots in use, newest first. */
     fun slots(g: Game): List<Pair<Int, Long>> = slotNumbers(g).mapNotNull { n -> slot(g, n).takeIf { it.exists() }?.let { n to it.lastModified() } }.sortedByDescending { it.second }
 
-    fun clearResume(g: Game) { resume(g).delete(); File(dir(g), "resume.png").delete(); staleMark(g).delete() }
+    fun clearResume(g: Game) { resume(g).delete(); File(dir(g), "resume.png").delete(); staleMark(g).delete(); File(resume(g).path + ".prev").delete() }
 
     /**
      * Moves a save that couldn't be read out of the way (kept beside it, never deleted), so nothing new is written
@@ -72,17 +73,44 @@ object Saves {
         }
     }.isSuccess
 
-    /** Moves every save of [oldId] to [newId] for every profile (a game whose identity had to change). */
-    fun move(oldSystem: String, oldId: String, newSystem: String, newId: String) {
-        if (oldSystem == newSystem && oldId == newId) return
+    /**
+     * Moves the saves of games whose identity had to change, for every profile. Each move is "system/id" to
+     * "system/id". Two games can swap identities, so when one's new place is another's old one, all are lifted out
+     * first. Saves already in the new place are never mixed with others or replaced: the moved ones then stay put.
+     */
+    fun moveAll(moves: List<Pair<String, String>>) {
+        val real = moves.filter { it.first != it.second }.distinctBy { it.first }
+        val from = real.map { it.first }.toSet()
+        val swapping = real.any { it.second in from }
         root.listFiles()?.filter { it.isDirectory }?.forEach { prof ->
-            val from = File(prof, "$oldSystem/$oldId")
-            if (!from.isDirectory) return@forEach
-            val to = File(prof, "$newSystem/$newId")
-            if (to.exists() && (to.list()?.isNotEmpty() == true)) return@forEach // never mix two games' saves
-            to.parentFile?.mkdirs(); to.delete()
-            from.renameTo(to)
+            val lifted = real.mapNotNull { (o, n) ->
+                val f = File(prof, o).takeIf { it.isDirectory } ?: return@mapNotNull null
+                if (!swapping) return@mapNotNull Triple(f, f, File(prof, n))
+                val up = File(f.path + ".moving")
+                if (f.renameTo(up)) Triple(f, up, File(prof, n)) else null
+            }
+            for ((old, now, to) in lifted) {
+                val free = to.list().isNullOrEmpty()
+                if (free) { to.parentFile?.mkdirs(); to.delete() }
+                if (!(free && now.renameTo(to)) && now != old) now.renameTo(old)
+            }
         }
+    }
+
+    /** Whether the current profile has anything saved for [g]. */
+    fun any(g: Game): Boolean = dir(g).list()?.isNotEmpty() == true
+
+    /** Deletes everything the current profile saved for one game: the resume point, slots and in-game saves. */
+    fun deleteGame(g: Game): Boolean = dir(g).deleteRecursively()
+
+    /**
+     * After leaving a game with everything saved: the moment kept for recovery goes, and of the resume points an engine
+     * refused only the two newest stay. In-game saves are never touched here, whatever they're called.
+     */
+    fun tidy(g: Game) {
+        val r = recover(g); r.delete(); File(r.path + ".prev").delete(); File(r.path + ".tmp").delete()
+        dir(g).listFiles()?.filter { it.name.startsWith("resume.state") && ".unreadable-" in it.name }
+            ?.sortedByDescending { it.name.substringAfterLast('-').toLongOrNull() ?: 0 }?.drop(2)?.forEach { it.delete() }
     }
 
     /** Deletes every save a profile had (only when a removed profile's saves are deleted for good). */

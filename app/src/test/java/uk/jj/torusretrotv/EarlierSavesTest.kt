@@ -23,8 +23,8 @@ class EarlierSavesTest {
     private val b = byteArrayOf(9, 8, 7)
     private val blank = ByteArray(32768) { -1 }
 
-    @Before fun clean() { Saves.dir(g).listFiles()?.forEach { it.delete() } }
-    private fun aside(bytes: ByteArray, at: Long) = File(Saves.dir(g), "game.srm.unreadable-$at").apply { writeBytes(bytes); setLastModified(at) }
+    @Before fun clean() { Saves.dir(g).mkdirs(); Saves.dir(g).listFiles()?.forEach { it.delete() } }
+    private fun aside(bytes: ByteArray, at: Long) = File(Saves.dir(g).apply { mkdirs() }, "game.srm.unreadable-$at").apply { writeBytes(bytes); setLastModified(at) }
     private fun now(bytes: ByteArray, at: Long = 9_000_000_000L) = Saves.sram(g).apply { writeBytes(bytes); setLastModified(at) }
     private fun names() = Saves.dir(g).list()!!.sorted()
 
@@ -76,7 +76,7 @@ class EarlierSavesTest {
         EarlierSaves.use(g, ask.saves[1]); assertFalse(Saves.freshResume(g)); assertTrue(Saves.hasResume(g))
     }
     @Test fun otherSystemsAreLeftAlone() {
-        val n = g.copy(id = "n1", system = "nes"); File(Saves.dir(n), "game.srm.unreadable-5").writeBytes(a)
+        val n = g.copy(id = "n1", system = "nes"); File(Saves.dir(n).apply { mkdirs() }, "game.srm.unreadable-5").writeBytes(a)
         assertEquals(EarlierSaves.Found.Nothing, EarlierSaves.check(n))
     }
 }

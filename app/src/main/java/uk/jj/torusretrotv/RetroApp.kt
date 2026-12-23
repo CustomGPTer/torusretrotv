@@ -33,7 +33,11 @@ class RetroApp : Application(), SingletonImageLoader.Factory {
         val r = object : android.content.BroadcastReceiver() {
             override fun onReceive(c: android.content.Context, i: android.content.Intent) {
                 if (i.action == uk.jj.torusretrotv.emu.GameActivity.ACTION_GAME_SHOWN) uk.jj.torusretrotv.link.Link.start(c)
-                else if (!MainActivity.visible) uk.jj.torusretrotv.link.Link.stop()
+                else {
+                    if (!MainActivity.visible) uk.jj.torusretrotv.link.Link.stop()
+                    // Home was pressed in the game: when the library is next in front, the app has been opened again.
+                    if (i.getBooleanExtra(uk.jj.torusretrotv.emu.GameActivity.EXTRA_AWAY, false)) MainActivity.ownScreen = false
+                }
             }
         }
         if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(r, f, android.content.Context.RECEIVER_NOT_EXPORTED) else registerReceiver(r, f)

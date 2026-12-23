@@ -61,8 +61,8 @@ class GameActivity : ComponentActivity() {
     @Volatile private var running = false
     @Volatile private var surfaceSeen = false
     private var lastSram = 0L
-    private var lastSramBytes: ByteArray? = null
-    private var lastRtcBytes: ByteArray? = null
+    @Volatile private var lastSramBytes: ByteArray? = null
+    @Volatile private var lastRtcBytes: ByteArray? = null
     private var sramFailing = false
     /** Set when an existing in-game save couldn't be read: nothing is written over it this session. */
     @Volatile private var sramBlocked = false
@@ -74,6 +74,17 @@ class GameActivity : ComponentActivity() {
         override fun onInputDeviceRemoved(id: Int) { input.forget(id) }
     }
     private var quitting = false
+    /** The multi-player adapter is plugged in for this game (decided once, when it starts). */
+    var multitap by mutableStateOf(false)
+    /** A saved moment is waiting for the engine to finish starting: until it's in, the game's own state isn't worth keeping. */
+    @Volatile private var waitingLoad = false
+    /** Started again by Android or after a lost picture, to carry on from when it was last on screen. */
+    private var putBack = false
+    /** The game went into the background, so it comes back paused, with the menu up. */
+    private var wentAway = false
+    /** The drawing thread was busy when the game went into the background, so it's paused as soon as it's free. */
+    private var pauseOwed = false
+    @Volatile private var loading = false
 
     /** Playing time: the clock runs only while the game is actually being played (not paused, not in the background). */
     private var playedMs = 0L
@@ -81,6 +92,16 @@ class GameActivity : ComponentActivity() {
     private fun clockOn() { if (playingSince == 0L && running) playingSince = SystemClock.elapsedRealtime() }
     private fun clockOff() { if (playingSince > 0) { playedMs += SystemClock.elapsedRealtime() - playingSince; playingSince = 0 } }
     private fun played(): Long = playedMs + if (playingSince > 0) SystemClock.elapsedRealtime() - playingSince else 0
+    /** The whole seconds already written to the play log. */
+    private var logged = 0L
+    private fun logPlay() {
+        if (!running && logged == 0L && played() == 0L) return
+        val s = played() / 1000 - logged; logged += s
+        PlayLog.add(this, PlayLog.Play(Store.profile.id, game.id, s, System.currentTimeMillis()))
+    }
+
+    /** The TV may show its screensaver or go to sleep over a paused or failed game, never over one being played. */
+    private fun awake(on: Boolean) { if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
 
     // What the overlay shows.
     var phase by mutableStateOf(Phase.LOADING)
@@ -151,11 +172,24 @@ class GameActivity : ComponentActivity() {
         slot = intent.getIntExtra(EXTRA_SLOT, 0)
         useResume = intent.getBooleanExtra(EXTRA_RESUME, false)
         recovering = intent.getBooleanExtra(EXTRA_RECOVER, false)
+        // Android closed the game in the background and is putting it back: carry on from when it was last on screen,
+        // not from wherever it was first started.
+        if (savedInstanceState != null) {
+            slot = 0
+            recovering = Saves.recover(game).exists()
+            useResume = !recovering && Saves.freshResume(game)
+        }
+        putBack = savedInstanceState != null || recovering
         look = Engines.look(sys)
         input = Input(Engines.triggersFree(sys), computer = sys.id == "zx" || sys.id == "amiga", swapped = Store.settings.value.swapFace.toSet())
         input.onAction = { a -> runOnUiThread { action(a) } }
         input.onPlayers = { n -> runOnUiThread { flash("Player $n joined") } }
-        input.onFull = { runOnUiThread { flash("All four players are taken. Disconnect a controller to free a player.") } }
+        input.limit = Players.limit(sys, game, Players.adapter(game, null))
+        input.onFull = { runOnUiThread { flash(when {
+            input.limit >= 4 -> "All four players are taken. Disconnect a controller to free a player."
+            Players.offered(game) -> "Both players are taken. For players 3 and 4, switch on the multitap: pause menu, Controls."
+            else -> "Both players are taken. Disconnect a controller to free a player."
+        }) } }
         (getSystemService(INPUT_SERVICE) as android.hardware.input.InputManager).registerInputDeviceListener(devices, null)
         // Network games: the folder's sign-in comes with the game. Only that folder's own login is used.
         intent.getStringExtra(EXTRA_NET_ROOT)?.let { root ->
@@ -165,7 +199,7 @@ class GameActivity : ComponentActivity() {
         }
         linkUrl = intent.getStringExtra(EXTRA_LINK)
         startPads()
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        awake(true)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowInsetsControllerCompat(window, window.decorView).apply { hide(WindowInsetsCompat.Type.systemBars()); systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE }
         setContent { GameOverlay(this) }
@@ -208,7 +242,7 @@ class GameActivity : ComponentActivity() {
         gameView.value = v
     }
 
-    private fun fail(msg: String) { runOnUiThread { error = msg; phase = Phase.FAILED } }
+    private fun fail(msg: String) { runOnUiThread { error = msg; phase = Phase.FAILED; awake(false) } }
 
     private inner class Renderer(private val path: String) : GLSurfaceView.Renderer {
         override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
@@ -218,11 +252,18 @@ class GameActivity : ComponentActivity() {
                 Native.glInit(); return
             }
             surfaceSeen = true
+            loading = true
+            try { start() } finally { loading = false; runOnUiThread { payPause() } }
+        }
+
+        private fun start() {
             Native.glInit()
-            val opts = Engines.options(sys, game)
-            if (!Native.open(Engines.library(this@GameActivity, sys), uk.jj.torusretrotv.library.BiosFiles.systemDir().absolutePath, Saves.dir(game).absolutePath,
+            val tap = Players.adapter(game, path)
+            runOnUiThread { multitap = tap; input.limit = Players.limit(sys, game, tap) }
+            val opts = Engines.options(sys, tap)
+            if (!Native.open(Engines.library(this@GameActivity, sys), uk.jj.torusretrotv.library.BiosFiles.systemDir().absolutePath, Saves.dir(game).apply { mkdirs() }.absolutePath,
                     opts.keys.toTypedArray(), opts.values.toTypedArray())) { fail("The ${sys.name} engine couldn't start on this TV."); return }
-            Engines.deviceHint(sys)?.let { Native.setDeviceHint(it) }
+            Players.devices(sys, game, tap, path).forEachIndexed { p, name -> Native.setDeviceHint(p, name) }
             Native.setDisplayRate(displayRate())
             val err = Native.load(path)
             if (err != null) { fail(err); return }
@@ -233,14 +274,18 @@ class GameActivity : ComponentActivity() {
             val n = Native.discCount()
             runOnUiThread {
                 phase = Phase.PLAYING; discs = n; disc = Native.discIndex()
-                clockOn()
+                // Home was pressed while it was loading: it waits, silent and paused, until it's back in front.
+                if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) clockOn()
+                else view?.queueEvent { Native.setPaused(true); Native.background(true) }
+                // Put back after being closed in the background: paused, as it would have been.
+                if (putBack && !waitingLoad) openMenu()
                 lifecycleScope.launch { delay(5000); hint = false }
             }
         }
         override fun onSurfaceChanged(gl: GL10?, w: Int, h: Int) = Native.resize(w, h)
         override fun onDrawFrame(gl: GL10?) {
             Native.frame()
-            if (running && System.currentTimeMillis() - lastSram > 30_000) { lastSram = System.currentTimeMillis(); saveSram() }
+            if (running && System.currentTimeMillis() - lastSram > 30_000) { lastSram = System.currentTimeMillis(); keepSram() }
         }
     }
 
@@ -277,46 +322,76 @@ class GameActivity : ComponentActivity() {
             if (recovering) runOnUiThread { flash("The moment before the picture was lost couldn't be kept, so the game started again.") }
             return
         }
-        val bytes = runCatching { file.readBytes() }.getOrNull()
+        load(Load(kind, file, slot))
+    }
+
+    /** A saved moment being put in: what kind, and whether it's the [earlier] copy of the resume point or one picked [inGame]. */
+    private class Load(val kind: String, val file: File, val slot: Int = 0, val earlier: Boolean = false, val inGame: Boolean = false)
+
+    /** Reads a saved moment and gives it to the engine. (GL thread.) */
+    private fun load(l: Load) {
+        val bytes = runCatching { l.file.readBytes() }.getOrNull()
         if (bytes == null) {
-            if (kind == "resume") resumeBlocked = true
+            if (l.kind == "resume") resumeBlocked = true
             runOnUiThread { flash("That save couldn't be read right now. It's left as it was and the game started from the beginning.") }
             return
         }
-        val r = Native.loadState(bytes)
-        when (r) {
-            1 -> loaded(kind)
-            2 -> watchLoad(kind, file)
-            else -> refused(kind, file)
+        settle(l, Native.loadState(bytes))
+    }
+
+    /** What the engine said about a saved moment. (GL thread.) */
+    private fun settle(l: Load, result: Int) {
+        when (result) {
+            1 -> loaded(l)
+            2 -> { waitingLoad = true; watchLoad(l) }
+            -2 -> outOfTime(l)
+            else -> refused(l)
         }
     }
 
-    private fun loaded(kind: String) {
-        if (kind == "recover") Saves.recover(game).delete()
-        if (kind == "resume") Saves.clearStale(game)
+    private fun loaded(l: Load) {
+        if (l.kind == "recover") Saves.recover(game).delete()
+        if (l.kind == "resume") Saves.clearStale(game)
+        // The earlier copy is the resume point now that the newer one was no good.
+        if (l.earlier) runCatching { l.file.readBytes() }.getOrNull()?.let { b -> writer.submit { if (!Saves.resume(game).exists()) Saves.writeSafely(Saves.resume(game), b) } }
         val d = Native.discIndex()
         runOnUiThread {
             disc = d
-            flash(when (kind) { "slot" -> "Loaded slot $slot"; "recover" -> "Carrying on where you were"; else -> "Carrying on where you left off" })
+            flash(when { l.kind == "slot" -> "Loaded slot ${l.slot}"; l.kind == "recover" -> "Carrying on where you were"; l.earlier -> "Your last place didn't load, so you're carrying on from a slightly earlier one"; else -> "Carrying on where you left off" })
         }
     }
 
-    private fun refused(kind: String, file: File) {
-        // The engine wouldn't take it. The file is kept (moved aside for the resume point, so it isn't written over).
-        if (kind == "resume") Saves.quarantine(file)
-        runOnUiThread { flash(if (kind == "slot") "Slot $slot didn't load in this version of the engine, so the game started from the beginning. The save is kept."
-            else "The saved place didn't load, so the game started from the beginning. It's kept beside the game, not deleted.") }
+    /** The engine wouldn't take it. The file is kept (a resume point is moved aside, so it isn't written over), and the earlier copy of a resume point is tried. */
+    private fun refused(l: Load) {
+        if (l.kind == "resume") {
+            Saves.quarantine(l.file)
+            val prev = File(Saves.resume(game).path + ".prev")
+            if (!l.earlier && prev.exists()) { load(Load("resume", prev, earlier = true)); return }
+        }
+        runOnUiThread { flash(when {
+            l.inGame -> "That save didn't load. Your game carries on as it was."
+            l.kind == "slot" -> "Slot ${l.slot} didn't load in this version of the engine, so the game started from the beginning. The save is kept."
+            else -> "The saved place didn't load, so the game started from the beginning. It's kept beside the game, not deleted."
+        }) }
+    }
+
+    /** The engine was still starting after a minute, so nothing is known to be wrong with the save: it's left exactly as it is. */
+    private fun outOfTime(l: Load) {
+        if (l.kind == "resume") resumeBlocked = true
+        runOnUiThread { flash(if (l.kind == "slot") "The game took too long to start, so slot ${l.slot} wasn't loaded. The save is fine: try it again from the menu."
+            else "The game took too long to start, so your saved place wasn't loaded. It's kept: leave the game and choose Resume to try again.") }
     }
 
     /** Engines that finish starting over a few seconds (PSP) take the saved moment late: say what happened once it's known. */
-    private fun watchLoad(kind: String, file: File) = lifecycleScope.launch {
+    private fun watchLoad(l: Load) = lifecycleScope.launch {
         flash("Loading your save…")
-        repeat(200) {
+        while (isActive) {
             delay(100)
-            when (Native.lastLoad()) {
-                1 -> { view?.queueEvent { loaded(kind) }; return@launch }
-                -1 -> { refused(kind, file); return@launch }
-            }
+            val r = Native.lastLoad()
+            if (r == 2) continue
+            waitingLoad = false
+            if (r != 0) view?.queueEvent { settle(l, r) }
+            return@launch
         }
     }
 
@@ -325,14 +400,20 @@ class GameActivity : ComponentActivity() {
         Native.configure(Engines.lookCode(look), s.rewind && Engines.canRewind(sys), s.lowLatency && Engines.canRunAhead(sys), 0f)
     }
 
+    /** The in-game save memory and the cartridge's clock as they are now. */
+    private class Memory(val sram: ByteArray?, val rtc: ByteArray?)
+    private fun memory() = Memory(Native.getSram(), Native.getMemory(Native.MEMORY_RTC))
+
+    /** Takes a copy of the in-game save (GL thread) and has it written if it's changed, without holding the game up. */
+    private fun keepSram(): Future<Boolean>? { if (sramBlocked) return null; val m = memory(); return runCatching { writer.submit<Boolean> { writeSram(m) } }.getOrNull() }
+
     /**
-     * Writes in-game saves when they've changed (GL thread). The bytes only count as saved once the file is in
-     * place, so a failed write is tried again next time (every 30 seconds, on pause and on quit).
+     * Writes in-game saves when they've changed (on the saves thread). The bytes only count as saved once the file is
+     * in place, so a failed write is tried again next time (every 30 seconds, on pause and on quit).
      */
-    private fun saveSram(): Boolean {
-        if (sramBlocked) return false
-        Native.getMemory(Native.MEMORY_RTC)?.let { r -> if (lastRtcBytes?.contentEquals(r) != true && Saves.writeSafely(Saves.rtc(game), r)) lastRtcBytes = r }
-        val b = Native.getSram() ?: return true
+    private fun writeSram(m: Memory): Boolean {
+        m.rtc?.let { r -> if (lastRtcBytes?.contentEquals(r) != true && Saves.writeSafely(Saves.rtc(game), r)) lastRtcBytes = r }
+        val b = m.sram ?: return true
         if (lastSramBytes?.contentEquals(b) == true) return true
         val ok = Saves.writeSafely(Saves.sram(game), b)
         if (ok) { lastSramBytes = b; sramFailing = false }
@@ -343,8 +424,9 @@ class GameActivity : ComponentActivity() {
     /**
      * Runs [block] on the GL thread and waits for it. If it hasn't started by the time limit it's cancelled and
      * never runs; if it has started, it's waited for, so a load can't land after the player has been told it failed.
+     * With [strict], the time limit is the time limit: the block still runs to its end, but isn't waited for.
      */
-    private fun onGl(timeoutMs: Long = 4000, block: () -> Unit): Boolean {
+    private fun onGl(timeoutMs: Long = 4000, strict: Boolean = false, block: () -> Unit): Boolean {
         val v = view ?: return false
         val state = AtomicInteger(0) // 0 waiting, 1 running, 2 done, 3 cancelled
         val latch = CountDownLatch(1)
@@ -352,6 +434,7 @@ class GameActivity : ComponentActivity() {
             if (state.compareAndSet(0, 1)) { try { block() } finally { state.set(2); latch.countDown() } } else latch.countDown()
         }
         if (latch.await(timeoutMs, TimeUnit.MILLISECONDS)) return state.get() == 2
+        if (strict) return false
         if (state.compareAndSet(0, 3)) return false
         latch.await(15, TimeUnit.SECONDS)
         return state.get() == 2
@@ -373,7 +456,7 @@ class GameActivity : ComponentActivity() {
 
     private fun capture(withPicture: Boolean = true, timeoutMs: Long = 4000): Moment? {
         var data: ByteArray? = null; var pic: Bitmap? = null
-        val done = onGl(timeoutMs) { data = Native.saveState(); if (withPicture) pic = shot(); saveSram() }
+        val done = onGl(timeoutMs) { data = Native.saveState(); if (withPicture) pic = shot(); keepSram() }
         val d = data
         return if (done && d != null && d.isNotEmpty()) Moment(d, pic) else null
     }
@@ -395,7 +478,7 @@ class GameActivity : ComponentActivity() {
         return true
     }
 
-    private fun resumeWanted() = running && Store.settings.value.resume != ResumeMode.OFF && !resumeBlocked
+    private fun resumeWanted() = running && Store.settings.value.resume != ResumeMode.OFF && !resumeBlocked && !waitingLoad
 
     fun saveSlot(n: Int) {
         if (!savingSlots.add(n)) { flash("Still saving slot $n…"); return }
@@ -423,6 +506,8 @@ class GameActivity : ComponentActivity() {
                 when {
                     !ran -> flash("The game didn't answer in time, so the save wasn't loaded. Your game carries on as it was.")
                     r == 1 -> { disc = d; flash("Loaded slot $n"); closeMenu() }
+                    // Still starting (PSP): the menu closes so it can finish, then the save goes in.
+                    r == 2 -> { closeMenu(); waitingLoad = true; watchLoad(Load("slot", f, n, inGame = true)) }
                     else -> flash("That save didn't load. Your game carries on as it was.")
                 }
             }
@@ -435,6 +520,14 @@ class GameActivity : ComponentActivity() {
         // Written now: the game's process can end straight after.
         lifecycleScope.launch(Dispatchers.IO) { Store.settings.flush() }
         view?.queueEvent { configure() }
+    }
+
+    /** Plugs the multi-player adapter in or out for this game. The engine only looks at the start, so it takes effect next time. */
+    fun chooseMultitap(on: Boolean) {
+        multitap = on
+        Store.settings.update { it.copy(multitap = it.multitap + (game.id to on)) }
+        lifecycleScope.launch(Dispatchers.IO) { Store.settings.flush() }
+        flash("Multitap ${if (on) "on" else "off"} from the next time you start this game")
     }
 
     fun changeDisc(i: Int, done: (Boolean) -> Unit) {
@@ -460,6 +553,7 @@ class GameActivity : ComponentActivity() {
         input.suspended = true
         fastForward = false; rewinding = false
         clockOff()
+        awake(false)
         view?.queueEvent {
             Native.setFastForward(1); Native.setRewinding(false); Native.setPaused(true)
             val b = shot(); runOnUiThread { menuShot = b }
@@ -476,6 +570,7 @@ class GameActivity : ComponentActivity() {
         input.suspended = false
         view?.queueEvent { Native.setPaused(false) }
         clockOn()
+        awake(true)
         pad?.menu(false)
     }
 
@@ -499,8 +594,9 @@ class GameActivity : ComponentActivity() {
                 } else if (Store.settings.value.resume == ResumeMode.OFF) Saves.markResumeStale(game)
                 // The in-game save is checked last: it must really be on the TV before leaving.
                 if (problem == null && !sramBlocked) {
-                    var sramOk = false
-                    if (!onGl { sramOk = saveSram() } || !sramOk) problem = "The in-game save couldn't be written. Check the TV's free space."
+                    var kept: Future<Boolean>? = null
+                    val sramOk = onGl { kept = keepSram() } && runCatching { kept?.get(20, TimeUnit.SECONDS) ?: false }.getOrDefault(false)
+                    if (!sramOk) problem = "The in-game save couldn't be written. Check the TV's free space."
                 }
             }
             if (problem != null) {
@@ -508,10 +604,13 @@ class GameActivity : ComponentActivity() {
                 return@launch
             }
             runCatching { Store.settings.flush() }
-            pad?.stop()
+            pad?.stop(wait = true)
+            logPlay()
+            // Everything's saved, so the moments kept in case the game was closed in the background have done their job.
+            runCatching { writer.submit { Saves.tidy(game) }.get(10, TimeUnit.SECONDS) }
             onGl { Native.close(); running = false }
             withContext(Dispatchers.Main) {
-                setResult(RESULT_OK, Intent().putExtra(EXTRA_ID, game.id).putExtra(EXTRA_SECONDS, played() / 1000))
+                setResult(RESULT_OK, Intent().putExtra(EXTRA_ID, game.id))
                 finish()
             }
         }
@@ -525,8 +624,9 @@ class GameActivity : ComponentActivity() {
      * started again in a fresh process by the library, carrying on from the moment kept when it went into the background.
      */
     private fun restartFromCheckpoint() {
+        logPlay()
         running = false
-        setResult(RESULT_OK, Intent().putExtra(EXTRA_ID, game.id).putExtra(EXTRA_SECONDS, played() / 1000).putExtra(EXTRA_RESTART, true))
+        setResult(RESULT_OK, Intent().putExtra(EXTRA_ID, game.id).putExtra(EXTRA_RESTART, true))
         finish()
     }
 
@@ -551,6 +651,11 @@ class GameActivity : ComponentActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (phase == Phase.FAILED) { if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) finish(); return super.dispatchKeyEvent(event) }
+        // Back while saving does nothing; on "Not everything is saved yet" it goes back to the game, never out of it.
+        if (event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_BUTTON_B) {
+            if (leaving) return true
+            if (leaveProblem != null) { if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) stayInGame(); return true }
+        }
         if (menuOpen || phase != Phase.PLAYING || leaveProblem != null || leaving) {
             if (event.keyCode in setOf(KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BUTTON_MODE) && menuOpen && leaveProblem == null) {
                 if (event.action == KeyEvent.ACTION_UP && menuBack?.invoke() != true) closeMenu()
@@ -578,39 +683,54 @@ class GameActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
+        var free = !loading
         if (running && !quitting) {
             clockOff()
             input.releaseAll()
             fastForward = false; rewinding = false
             val wantResume = resumeWanted()
-            val gpu = Engines.usesGpu(sys)
-            // One short, bounded capture on the game's thread (state, in-game save, pause); the files are written in the background.
-            var data: ByteArray? = null; var pic: Bitmap? = null
-            onGl(1500) {
+            // The moment kept in case Android closes the game, or throws its picture away, while it's in the background:
+            // always for hardware-drawn games, and for the rest when there's no resume point doing that job.
+            val wantRecover = !waitingLoad && (Engines.usesGpu(sys) || !wantResume)
+            // One capture on the game's thread, waited for briefly; the files are written in the background, in order.
+            free = onGl(1500, strict = true) {
                 Native.setFastForward(1); Native.setRewinding(false)
-                if (wantResume || gpu) { data = Native.saveState(); if (wantResume) pic = shot() }
-                saveSram()
+                val data = if (wantResume || wantRecover) Native.saveState() else null
+                val pic = if (wantResume) shot() else null
+                keepSram()
                 Native.setPaused(true)
-            }
-            val d = data
-            if (d != null && d.isNotEmpty()) {
-                val m = Moment(d, pic)
-                writer.submit {
-                    if (wantResume && writeMoment(m, Saves.resume(game), File(Saves.dir(game), "resume.png"))) Saves.clearStale(game)
-                    // Hardware-drawn games keep a checkpoint in case the TV throws the picture away while away.
-                    if (gpu) Saves.writeSafely(Saves.recover(game), d)
+                if (data != null && data.isNotEmpty()) writer.submit {
+                    if (wantResume && writeMoment(Moment(data, pic), Saves.resume(game), File(Saves.dir(game), "resume.png"))) Saves.clearStale(game)
+                    if (wantRecover) Saves.writeSafely(Saves.recover(game), data)
                 }
             }
             if (Store.settings.value.resume == ResumeMode.OFF) Saves.markResumeStale(game)
+            logPlay()
             writer.submit { runCatching { Store.settings.flush() } }
         }
-        view?.onPause()
+        // Pausing the picture waits for the drawing thread, so when that's busy it's left until it's free.
+        if (free) { view?.queueEvent { Native.background(true) }; view?.onPause() }
+        else { pauseOwed = true; view?.queueEvent { runOnUiThread { payPause() } } }
+    }
+
+    /** The drawing thread is free at last: pause the picture and sound if the game is still in the background. */
+    private fun payPause() {
+        if (!pauseOwed || lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return
+        pauseOwed = false
+        view?.queueEvent { Native.background(true) }; view?.onPause()
     }
 
     override fun onResume() {
         super.onResume()
-        view?.onResume()
-        if (running && !quitting) { if (!menuOpen) { view?.queueEvent { Native.setPaused(false) }; clockOn() } }
+        if (pauseOwed) pauseOwed = false else view?.onResume()
+        // The TV may have changed its picture mode meanwhile, and the sound starts again.
+        if (surfaceSeen && phase != Phase.FAILED) { val hz = displayRate(); view?.queueEvent { Native.setDisplayRate(hz); Native.background(false) } }
+        if (running && !quitting) {
+            // Back from the TV's home screen or another app: paused, with the menu up, so nothing happens before you're ready.
+            if (wentAway && !menuOpen && leaveProblem == null) openMenu()
+            else if (!menuOpen) { view?.queueEvent { Native.setPaused(false) }; clockOn() }
+        }
+        wentAway = false
     }
 
     override fun onStart() {
@@ -621,20 +741,21 @@ class GameActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        wentAway = true
         // In the background: the phone controller stops listening and old commands can't reach the game.
         if (!isFinishing) { pad?.stop(); pad = null }
-        sendBroadcast(Intent(ACTION_GAME_HIDDEN).setPackage(packageName))
+        sendBroadcast(Intent(ACTION_GAME_HIDDEN).setPackage(packageName).putExtra(EXTRA_AWAY, !isFinishing))
     }
 
     override fun onDestroy() {
         runCatching { (getSystemService(INPUT_SERVICE) as android.hardware.input.InputManager).unregisterInputDeviceListener(devices) }
         pad?.stop()
-        content.close()
+        runCatching { content.close() }
         // Let saves already asked for finish before the process goes.
         writer.shutdown(); runCatching { writer.awaitTermination(10, TimeUnit.SECONDS) }
         super.onDestroy()
-        // A fresh process for the next game: engines don't all clean up after themselves.
-        if (isFinishing) Process.killProcess(Process.myPid())
+        // A fresh process for the next game (or for this one, if Android puts it back): engines don't all clean up after themselves.
+        if (!isChangingConfigurations) Process.killProcess(Process.myPid())
     }
 
     companion object {
@@ -645,7 +766,8 @@ class GameActivity : ComponentActivity() {
         const val EXTRA_RECOVER = "recover"
         const val EXTRA_RESTART = "restart"
         const val EXTRA_ID = "id"
-        const val EXTRA_SECONDS = "seconds"
+        /** With [ACTION_GAME_HIDDEN]: the player went somewhere else (Home, another app), rather than back to the library. */
+        const val EXTRA_AWAY = "away"
         const val EXTRA_NET_ROOT = "netRoot"
         const val EXTRA_NET_USER = "netUser"
         const val EXTRA_NET_SECRET = "netSecret"

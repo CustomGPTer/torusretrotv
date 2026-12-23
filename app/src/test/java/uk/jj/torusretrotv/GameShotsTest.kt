@@ -70,7 +70,7 @@ class GameShotsTest {
 
         // Two used save slots with pictures.
         listOf(1 to "snes", 2 to "md", 4 to "ps1").forEach { (n, f) ->
-            Saves.slot(a.game, n).writeBytes(ByteArray(16))
+            Saves.slot(a.game, n).apply { parentFile!!.mkdirs() }.writeBytes(ByteArray(16))
             Saves.slotShot(a.game, n).outputStream().use { frame(f).compress(Bitmap.CompressFormat.PNG, 100, it) }
         }
         a.menuShot = frame("snes"); a.menuOpen = true

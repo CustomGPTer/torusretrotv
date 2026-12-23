@@ -20,12 +20,53 @@ int main(int argc, char** argv) {
     std::string t = argv[1];
     start();
     const double f = 1.0 / 60;
-    if (t == "reject") { // 003: a restore the engine never accepts is reported as refused, not loaded
+    if (t == "reject") { // 003, TRT-19: a restore the engine never takes is given a minute, then reported as out of time (not as refused, not as loaded)
         std::vector<uint8_t> st(128 * 1024, 0); uint32_t v = 500; memcpy(st.data(), &v, 4);
         int r = host::loadState(st.data(), st.size());
         CHECK(r == 2, "load before first frame reports pending (%d), not success", r);
         for (int i = 0; i < 601; i++) host::step(f);
-        CHECK(host::lastLoad() == -1, "after 601 refusals lastLoad = %d (want -1)", host::lastLoad());
+        CHECK(host::lastLoad() == 2, "still waiting after 10 seconds: lastLoad = %d (want 2)", host::lastLoad());
+        host::setPaused(true); for (int i = 0; i < 6000; i++) host::step(f); host::setPaused(false);
+        CHECK(host::lastLoad() == 2, "time in the pause menu doesn't count: lastLoad = %d (want 2)", host::lastLoad());
+        for (int i = 0; i < 3000; i++) host::step(f);
+        CHECK(host::lastLoad() == -2 && pendingState.empty(), "after a minute lastLoad = %d (want -2, out of time)", host::lastLoad());
+    }
+    if (t == "late") { // TRT-19: an engine that takes 900 tries (7.5 s at 120 Hz) still gets the save
+        std::vector<uint8_t> st(128 * 1024, 0); uint32_t v = 5000; memcpy(st.data(), &v, 4);
+        int r = host::loadState(st.data(), st.size());
+        for (int i = 0; i < 1000; i++) host::step(1.0 / 120);
+        CHECK(r == 2 && host::lastLoad() == 1 && ctr() >= 5000, "loaded late at 120 Hz: lastLoad = %d, counter %u", host::lastLoad(), ctr());
+    }
+    if (t == "slowtv") { // TRT-37: full speed on a TV left at 24 or 25 Hz, unchanged at 30, 50, 60 and 120
+        for (double hz : {24.0, 25.0, 30.0, 50.0, 60.0, 120.0}) {
+            host::setDisplayRate(hz); double fps = av.timing.fps > 1 ? av.timing.fps : 60; acc = 0;
+            uint32_t c0 = ctr(); for (int i = 0; i < (int)hz * 4; i++) host::step(1.0 / hz);
+            double got = (ctr() - c0) / 4.0;
+            CHECK(std::fabs(got - fps) < 1, "%g Hz: %.1f frames a second (want %.1f)", hz, got, fps);
+        }
+        host::setDisplayRate(60); uint32_t c0 = ctr(); host::step(0.25); CHECK(ctr() - c0 <= 2, "a stall at 60 Hz still catches up by 2 at most (%u)", ctr() - c0);
+    }
+    if (t == "noaudio") { // TRT-24, TRT-23: no sound output: a few spaced tries, not one per frame; none in the background
+        audioFails = true; audioBroken.store(true); int o0 = audioOpens;
+        for (int i = 0; i < 300; i++) host::step(f);
+        CHECK(audioOpens - o0 >= 2 && audioOpens - o0 <= 4, "%d tries in 5 seconds (first one at once)", audioOpens - o0);
+        audioFails = false; for (int i = 0; i < 600; i++) host::step(f);
+        CHECK(audioOpen, "sound comes back by itself");
+        host::background(true); int o1 = audioOpens; bool shut = !audioOpen; for (int i = 0; i < 300; i++) host::step(f);
+        CHECK(shut && audioOpens == o1, "in the background the output is closed and left alone");
+        host::background(false); CHECK(audioOpen && audioOpens == o1 + 1, "back in front: sound at once");
+        for (int i = 0; i < 300; i++) host::step(f);
+        int o2 = audioOpens; audioBroken.store(true); host::step(f); CHECK(audioOpen && audioOpens == o2 + 1, "HDMI or Bluetooth change: reopened on the next frame");
+        o2 = audioOpens; for (int i = 0; i < 300; i++) { audioBroken.store(true); host::step(f); }
+        CHECK(audioOpens - o2 <= 4, "an output that breaks as soon as it opens isn't retried every frame (%d in 5 seconds)", audioOpens - o2);
+    }
+    if (t == "again") { // TRT-04: opening a second time closes the first engine and leaves nothing of it behind
+        for (int i = 0; i < 30; i++) host::step(f);
+        host::configure(0, true, false, 0); for (int i = 0; i < 60; i++) host::step(f);
+        bool ok = host::open("./fakecore.so", "/tmp", "/tmp", {}); host::glInit(); auto e = host::load("x");
+        CHECK(ok && e.empty() && !haveFrame && rw.frames.empty(), "opened again cleanly");
+        for (int i = 0; i < 5; i++) host::step(f);
+        CHECK(haveFrame && gameLoaded, "and runs");
     }
     if (t == "older") { // 004: a newer load replaces a waiting older one
         std::vector<uint8_t> a(128 * 1024, 0), b(128 * 1024, 0); uint32_t va = 55, vb = 99; memcpy(a.data(), &va, 4); memcpy(b.data(), &vb, 4);

@@ -72,9 +72,6 @@ object GameDb {
         return best.first
     }
 
-    /** Which systems list this CRC (used when the file type alone can't tell). */
-    fun systemsWithCrc(crc: String, among: List<String>): List<String> = among.filter { byCrc(it, crc) != null }
-
     fun normSerial(s: String) = s.uppercase().replace('_', '-').replace(".", "").replace(" ", "").let {
         // SLUS00594 -> SLUS-00594
         Regex("^([A-Z]{4})-?(\\d{3,5})$").find(it)?.let { m -> "${m.groupValues[1]}-${m.groupValues[2]}" } ?: it

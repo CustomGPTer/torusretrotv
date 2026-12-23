@@ -16,7 +16,7 @@ import kotlinx.serialization.json.Json
 import java.io.File
 
 /** One JSON file on the TV, kept in memory as a flow and written back (atomically) shortly after each change. */
-class JsonStore<T>(private val file: File, private val serializer: KSerializer<T>, default: () -> T) {
+class JsonStore<T>(private val file: File, private val serializer: KSerializer<T>, private val tidy: (T) -> T = { it }, default: () -> T) {
     private val _flow = MutableStateFlow(read() ?: default())
     val flow: StateFlow<T> = _flow
     val value: T get() = _flow.value
@@ -37,7 +37,7 @@ class JsonStore<T>(private val file: File, private val serializer: KSerializer<T
 
     /** The file, or its backup if the file is missing or unreadable (a write that was cut off). */
     private fun read(): T? = parse(file) ?: parse(File(file.path + ".bak"))
-    private fun parse(f: File): T? = runCatching { if (f.exists()) json.decodeFromString(serializer, f.readText()) else null }.getOrNull()
+    private fun parse(f: File): T? = runCatching { if (f.exists()) tidy(json.decodeFromString(serializer, f.readText())) else null }.getOrNull()
 
     /** True when the last write reached the disk. */
     @Volatile var lastWriteOk = true; private set
@@ -94,7 +94,6 @@ data class Settings(
     val screensaver: Boolean = true,
     val screensaverMinutes: Int = 5,
     val autoUpdate: Boolean = true,
-    val tvName: String = "",
     val linkToken: String = "",
     val phoneLink: Boolean = true,
     val profile: String = "p1",
@@ -102,6 +101,8 @@ data class Settings(
     val firstRunDone: Boolean = false,
     /** Controllers (by their Android descriptor) labelled the Nintendo way round: A right, B bottom. */
     val swapFace: List<String> = emptyList(),
+    /** Games whose multi-player adapter was switched on or off by hand (pause menu > Controls). */
+    val multitap: Map<String, Boolean> = emptyMap(),
     /** A parent's PIN (stored as a SHA-256 hash): when set, leaving a Kids profile or changing profiles needs it. */
     val parentPin: String = "",
 )
@@ -116,17 +117,26 @@ data class Profile(
     val recent: List<String> = emptyList(),
     val playSeconds: Map<String, Long> = emptyMap(),
     val lastPlayed: Map<String, Long> = emptyMap(),
-    val collections: List<UserCollection> = emptyList(),
     /** Kids profiles: games whose age rating isn't known are shown only when this is on. */
     val kidsUnrated: Boolean = false,
     /** Kids profiles: the highest age rating shown: "E" (everyone), "E10+" or "T" (teen). */
     val kidsLevel: String = "E10+",
     /** Kids profiles: games an adult has allowed by hand, whatever their rating. */
     val approved: List<String> = emptyList(),
-)
+) {
+    /** Every reference to a game changed to its new identity. Two that become the same game are one from then on. */
+    fun reId(ids: Map<String, String>): Profile {
+        fun n(id: String) = ids[id] ?: id
+        return copy(
+            favourites = favourites.map(::n).distinct(), recent = recent.map(::n).distinct(), approved = approved.map(::n).distinct(),
+            playSeconds = playSeconds.entries.groupBy({ n(it.key) }, { it.value }).mapValues { it.value.sum() },
+            lastPlayed = lastPlayed.entries.groupBy({ n(it.key) }, { it.value }).mapValues { it.value.max() },
+        )
+    }
 
-@Serializable
-data class UserCollection(val id: String, val name: String, val games: List<String> = emptyList())
+    /** Each game listed once. (1.0.6 and before could list one twice, which closed the app as soon as Home was shown.) */
+    fun tidy(): Profile = copy(favourites = favourites.distinct(), recent = recent.distinct(), approved = approved.distinct())
+}
 
 @Serializable
 data class Profiles(
@@ -146,7 +156,7 @@ object Store {
         if (ready) return
         dir = c.filesDir
         settings = JsonStore(File(dir, "settings.json"), Settings.serializer()) { Settings() }
-        profiles = JsonStore(File(dir, "profiles.json"), Profiles.serializer()) { Profiles() }
+        profiles = JsonStore(File(dir, "profiles.json"), Profiles.serializer(), { ps -> Profiles(ps.list.map { it.tidy() }.distinctBy { it.id }.ifEmpty { Profiles().list }, ps.removed.map { it.tidy() }) }) { Profiles() }
         ready = true
     }
 
@@ -159,11 +169,11 @@ object Store {
         p.copy(favourites = if (gameId in p.favourites) p.favourites - gameId else listOf(gameId) + p.favourites)
     }
 
-    fun markPlayed(gameId: String, seconds: Long) = updateProfile { p ->
+    fun markPlayed(gameId: String, seconds: Long, profileId: String = profile.id, at: Long = System.currentTimeMillis()) = updateProfile(profileId) { p ->
         p.copy(
             recent = (listOf(gameId) + p.recent.filter { it != gameId }).take(40),
             playSeconds = p.playSeconds + (gameId to ((p.playSeconds[gameId] ?: 0) + seconds)),
-            lastPlayed = p.lastPlayed + (gameId to System.currentTimeMillis()),
+            lastPlayed = p.lastPlayed + (gameId to at),
         )
     }
 

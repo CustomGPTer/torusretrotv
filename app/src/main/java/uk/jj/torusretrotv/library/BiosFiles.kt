@@ -57,6 +57,9 @@ object BiosFiles {
 
     data class Status(val bios: Bios, val present: Boolean, val verified: Boolean)
 
+    /** Whether a firmware file is there at all. (Quick, unlike [status], which reads and checks every file.) */
+    fun present(b: Bios): Boolean = File(dir, b.path).length() > 0
+
     fun status(s: GameSystem): List<Status> = s.bios.map { b ->
         val f = File(dir, b.path)
         Status(b, f.exists() && f.length() > 0, f.exists() && md5(f) in b.md5)

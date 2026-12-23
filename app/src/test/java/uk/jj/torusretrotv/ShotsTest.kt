@@ -71,7 +71,8 @@ class ShotsTest {
 
     @Before fun reset() { Nav.stack.clear(); Nav.tab = Tab.HOME }
 
-    private fun settle() { rule.mainClock.advanceTimeBy(1500); rule.waitForIdle() }
+    // Lists are worked out on their own thread, which the test clock doesn't wait for.
+    private fun settle() { repeat(3) { rule.mainClock.advanceTimeBy(500); rule.waitForIdle(); Thread.sleep(120) }; rule.waitForIdle() }
     private fun shot(name: String, content: @Composable () -> Unit) { rule.setContent { content() }; settle(); snap(name) }
     private fun keys(vararg k: Any) { k.map { it as Key }.forEach { key -> rule.onRoot().performKeyInput { pressKey(key) }; settle() } }
     private fun snap(name: String) {

@@ -16,20 +16,6 @@ object TorusLinks {
     private const val CATALOGUE = "https://torusapps.com/catalogue.json"
     private const val KEY = "w0UBOBm/Y9AEHf0UmYVuuedWubQzc2T6RRHzhpZuSYM="
 
-    /** The newest version name listed for this app in the signed catalogue, or null if it can't be read or the seal is wrong. */
-    suspend fun latestVersion(): String? = withContext(Dispatchers.IO) { latestVersionNow() }
-
-    /** Same as [latestVersion] for callers already off the main thread. */
-    fun latestVersionNow(): String? =
-        runCatching {
-            val body = get(CATALOGUE)
-            val sig = android.util.Base64.decode(String(get("$CATALOGUE.sig"), Charsets.US_ASCII).trim(), android.util.Base64.DEFAULT)
-            val key = android.util.Base64.decode(KEY, android.util.Base64.DEFAULT)
-            if (!Ed25519Verify.verify(key, body, sig)) return@runCatching null
-            val apps = org.json.JSONObject(String(body, Charsets.UTF_8)).getJSONArray("apps")
-            (0 until apps.length()).map { apps.getJSONObject(it) }.firstOrNull { it.optString("id") == SLUG }?.optString("version")?.ifBlank { null }
-        }.getOrNull()
-
     /** This app's entry in the signed catalogue: what the newest version is and exactly which file it is. */
     data class Entry(val version: String, val code: Long, val url: String, val size: Long, val sha256: String, val signer: String)
 
