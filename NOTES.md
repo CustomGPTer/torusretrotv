@@ -1,8 +1,8 @@
-Torus Retro TV 1.0.3: fixes for saves and controls.
+Torus Retro TV 1.0.4: the app now tells you when an update is ready.
 
-- Save slots only say Saved once the file is really written. If it can't be written you're told, and the earlier save in that slot is kept.
-- In-game (cartridge) saves that fail are tried again every 30 seconds, on pause and on quit, and you're told if they keep failing. With automatic resume off, leaving a game still writes the in-game save.
-- Pausing now centres both analogue sticks on every controller, so nothing keeps turning when you carry on.
-- A fifth controller or phone no longer takes over player 1. It's told all four players are taken, and a controller that's unplugged frees its player.
+- When a new version is out on torusapps.com, a box comes up by itself with Update now and Later.
+- Update now downloads the new version from torusapps.com, checks it is genuine and installs it. Your games, saves and settings stay.
+- Later asks again the next time the app is opened. Games run in their own screen, so the box never covers one.
+- With Update automatically on, the app now looks for updates each time it is opened (at most once an hour).
 
-Installs over the earlier version and keeps your games, saves and settings.
+Installs over the earlier version and keeps everything.
