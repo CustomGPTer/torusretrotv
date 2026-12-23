@@ -64,6 +64,7 @@ fun RetroRoot() {
             if (stage == Stage.MAIN) AttractWatcher()
             ToastHost()
             ConfirmHost()
+            PickSaveHost()
             PinHost()
             UpdatePopupHost(stage == Stage.MAIN)
         }
@@ -78,8 +79,8 @@ private fun Main() {
     val entry = remember { FocusRequester() }
     val route = Nav.current
     val playing = route is Route.Play
-    BackHandler(enabled = Confirm.ask != null || Nav.stack.isNotEmpty() || Nav.tab != Tab.HOME) {
-        if (Confirm.ask != null) Confirm.ask = null else Nav.back()
+    BackHandler(enabled = Confirm.ask != null || PickSave.ask != null || Nav.stack.isNotEmpty() || Nav.tab != Tab.HOME) {
+        if (Confirm.ask != null) Confirm.ask = null else if (PickSave.ask != null) PickSave.ask = null else Nav.back()
     }
     // A Kids profile never sees Settings or Add games, however it got there (a stale page, a phone, Back).
     val profilesNow by Store.profiles.flow.collectAsState()
@@ -87,6 +88,10 @@ private fun Main() {
     val kids = remember(profilesNow, settingsNow.profile) { Store.profile.kids }
     LaunchedEffect(kids, route) { if (kids && Nav.restricted(route)) Nav.switch(Tab.HOME) }
     LaunchedEffect(route) { delay(120); runCatching { entry.requestFocus() } }
+    // A question over the screen has gone: the remote goes back to the page's main button, not the corner of the rail.
+    val asking = PickSave.ask != null
+    var asked by remember { mutableStateOf(false) }
+    LaunchedEffect(asking) { if (asking) asked = true else if (asked) { asked = false; delay(60); runCatching { entry.requestFocus() } } }
     Box(Modifier.fillMaxSize().background(pal.bg)) {
         AnimatedContent(route, transitionSpec = { fadeIn(tween(320)) togetherWith fadeOut(tween(200)) }, label = "route") { r ->
             Box(Modifier.fillMaxSize()) {

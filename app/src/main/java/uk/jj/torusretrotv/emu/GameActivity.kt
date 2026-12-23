@@ -259,7 +259,7 @@ class GameActivity : ComponentActivity() {
             if (bytes == null) { sramBlocked = true; runOnUiThread { flash("The in-game save couldn't be read right now, so it won't be written over. Try the game again later.") } }
             else when (Native.setSram(bytes)) {
                 1 -> lastSramBytes = Native.getSram()
-                -1 -> { Saves.quarantine(sramFile); runOnUiThread { flash("The in-game save looked cut short, so it was kept to one side and the game started without it.") } }
+                -1 -> { Saves.quarantine(sramFile); runOnUiThread { flash("The in-game save is an empty file, so it was kept to one side and the game started without it.") } }
                 else -> {}
             }
         }

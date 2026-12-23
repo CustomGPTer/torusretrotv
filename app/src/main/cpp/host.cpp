@@ -834,15 +834,22 @@ bool getMemory(unsigned id, std::vector<uint8_t>& out) {
 bool getSram(std::vector<uint8_t>& out) { return getMemory(RETRO_MEMORY_SAVE_RAM, out); }
 
 /**
- * Puts saved memory back (in-game saves, a cartridge's clock). 1 = in, 0 = this game has none, -1 = refused:
- * shorter than the game's memory (a cut-off file), which is never loaded part-way.
+ * Puts saved memory back (in-game saves, a cartridge's clock). 1 = in, 0 = this game has none, -1 = refused.
+ * An in-game save is allowed to be shorter than the memory: Genesis Plus GX and mGBA report their largest size until
+ * the game has run, then the real one, so the file they gave us is smaller than what they ask for at the start. The
+ * rest is filled with 0xFF, which is what unwritten cartridge memory reads as. Files are only ever swapped in whole
+ * (Saves.writeSafely), so a short one isn't a cut-off one. A clock has one fixed size and must be complete.
  */
 int setMemory(unsigned id, const uint8_t* data, size_t len) {
     if (!gameLoaded) return 0;
     void* d = core.get_memory_data(id); size_t n = core.get_memory_size(id);
     if (!d || !n) return 0;
-    if (len < n) return -1;
-    memcpy(d, data, n);
+    if (!len) return -1;
+    if (len < n) {
+        if (id != RETRO_MEMORY_SAVE_RAM) return -1;
+        memset(d, 0xFF, n);
+    }
+    memcpy(d, data, std::min(n, len));
     return 1;
 }
 int setSram(const uint8_t* data, size_t len) { return setMemory(RETRO_MEMORY_SAVE_RAM, data, len); }

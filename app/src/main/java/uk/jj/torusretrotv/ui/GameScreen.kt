@@ -54,7 +54,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import uk.jj.torusretrotv.core.Store
+import uk.jj.torusretrotv.emu.EarlierSaves
 import uk.jj.torusretrotv.emu.Saves
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import uk.jj.torusretrotv.library.Covers
 import uk.jj.torusretrotv.library.Game
 import uk.jj.torusretrotv.library.Library
@@ -74,8 +80,34 @@ object Actions {
         if (!Library.isOnline(g)) { Toast.show(offlineAdvice(g)); return }
         if (g.system == Scanner.UNSORTED) { Nav.go(Route.Game(g.id)); return }
         missingFirmware(g)?.let { Toast.show(it); return }
+        // A slot, or Resume itself, brings its own in-game save with it. Otherwise saves set aside by 1.0.5 and 1.0.6 are sorted out first.
+        if (slot > 0 || chosen) { launch(g, slot, fresh, chosen); return }
+        scope.launch {
+            when (val found = withContext(Dispatchers.IO) { EarlierSaves.check(g, resuming = useResume(g, slot, fresh, chosen)) }) {
+                EarlierSaves.Found.Nothing -> launch(g, slot, fresh, chosen)
+                EarlierSaves.Found.PutBack -> { Toast.show("Your earlier in-game save is back"); launch(g, slot, fresh, chosen) }
+                is EarlierSaves.Found.Ask -> PickSave.ask = PickSave.Ask(g, found.saves, starting = true) { s ->
+                    if (!EarlierSaves.use(g, s)) Toast.show("That save couldn't be put in place, so nothing was changed.")
+                    launch(g, slot, fresh, chosen)
+                }
+            }
+        }
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private fun launch(g: Game, slot: Int, fresh: Boolean, chosen: Boolean) {
         uk.jj.torusretrotv.core.Sound.play(uk.jj.torusretrotv.core.Sound.Fx.LAUNCH)
         uk.jj.torusretrotv.MainActivity.current?.launchGame(g, slot, resume = useResume(g, slot, fresh, chosen))
+    }
+
+    /** From the game's page: swap which in-game save the game uses. */
+    fun pickSave(g: Game, done: () -> Unit) {
+        PickSave.ask = PickSave.Ask(g, EarlierSaves.all(g), starting = false) { s ->
+            if (s.current) return@Ask
+            Toast.show(if (EarlierSaves.use(g, s)) "That save is in place. Choose Start again to play it." else "That save couldn't be put in place, so nothing was changed.")
+            done()
+        }
     }
 
     fun useResume(g: Game, slot: Int = 0, fresh: Boolean = false, chosen: Boolean = false): Boolean {
@@ -126,6 +158,7 @@ fun GameScreen(id: String, entry: FocusRequester) {
     val fav = remember(profiles, id) { id in Store.profile.favourites }
     val hasResume = remember(id, profiles, settings.resume) { settings.resume != uk.jj.torusretrotv.core.ResumeMode.OFF && Saves.hasResume(g) }
     val v by Covers.version.collectAsState()
+    var swaps by remember(id) { mutableStateOf(0) }
     val box = remember(g.id, v) { Covers.local(g, Covers.Kind.BOX) }
     LaunchedEffect(g.id) { Covers.fetch(listOf(g), listOf(Covers.Kind.BOX, Covers.Kind.SNAP, Covers.Kind.TITLE)); runCatching { entry.requestFocus() } }
 
@@ -174,6 +207,11 @@ fun GameScreen(id: String, entry: FocusRequester) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(end = 40.dp)) {
                         items(slots, key = { it.first }) { (n, at) -> SlotTile(g, n, at) }
                     }
+                }
+                if (remember(id, profiles, v, swaps) { EarlierSaves.any(g) }) {
+                    Spacer(Modifier.height(26.dp))
+                    SectionTitle("In-game saves")
+                    PillButton("Swap in-game save", Icons.Rounded.Replay, { Actions.pickSave(g) { swaps++ } })
                 }
                 if (versions.size > 1) {
                     Spacer(Modifier.height(26.dp))

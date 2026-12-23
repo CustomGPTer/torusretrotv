@@ -124,8 +124,16 @@ int main(int argc, char** argv) {
     if (t == "memory") { // 032/006
         host::step(f);
         std::vector<uint8_t> r; CHECK(host::getMemory(RETRO_MEMORY_RTC, r) && r.size() == 48, "clock memory readable (%zu bytes)", r.size());
-        std::vector<uint8_t> shortSram(10, 1);
-        CHECK(host::setSram(shortSram.data(), shortSram.size()) == -1, "a cut-off in-game save is refused");
+        std::vector<uint8_t> shortRtc(10, 1);
+        CHECK(host::setMemory(RETRO_MEMORY_RTC, shortRtc.data(), shortRtc.size()) == -1, "a cut-off clock is refused");
+        CHECK(host::setSram(nullptr, 0) == -1, "an empty in-game save is refused");
+    }
+    if (t == "shortsave") { // TRT-01: a save written after the game ran goes back in at the next start, although the engine asks for more
+        std::vector<uint8_t> save(10); for (int i = 0; i < 10; i++) save[i] = (uint8_t)(i + 1);
+        CHECK(host::setSram(save.data(), save.size()) == 1, "a save shorter than the engine's first size is loaded");
+        for (int i = 0; i < 5; i++) host::step(f);
+        std::vector<uint8_t> back; host::getSram(back);
+        CHECK(back == save, "after 5 frames the game's memory is the file again (%zu bytes)", back.size());
     }
     if (t == "msg") { // 033
         auto a = host::message(), b = host::message();

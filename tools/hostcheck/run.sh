@@ -11,7 +11,7 @@ g++ -O1 -std=c++17 -shared -fPIC -I../../app/src/main/cpp -o "$W/fakecore.so" fa
 g++ -O1 -std=c++17 -I"$W/inc" -I../../app/src/main/cpp -o "$W/hosttest" hosttest.cpp "$EGL" "$GLES" -lz -ldl -lpthread
 cd "$W"
 t() { env "$@"; }
-t ./hosttest memory; t ./hosttest stall; t ./hosttest ff; t ./hosttest audio; t ./hosttest rumble
+t ./hosttest memory; t FAKE_TRIM=1 ./hosttest shortsave; t ./hosttest stall; t ./hosttest ff; t ./hosttest audio; t ./hosttest rumble
 t FAKE_REJECT=1 FAKE_NOVIDEO=100000 ./hosttest reject
 t FAKE_REJECT_FIRST=1 FAKE_NOVIDEO=100000 ./hosttest older
 t ./hosttest rewindmem; t FAKE_STATE=1036288 ./hosttest rewindmem

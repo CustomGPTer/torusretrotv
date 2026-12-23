@@ -65,13 +65,13 @@ object UpdateFlow {
     fun background(ctx: Context) {
         if (!Store.settings.value.autoUpdate) return
         val now = System.currentTimeMillis()
-        if (now - lastCheck < 3_600_000L) return
+        if (now - lastCheck < 10_000L) return
         lastCheck = now
         val app = ctx.applicationContext
         scope.launch { runCatching { SelfUpdate.check(app, fetch = SelfUpdate.allowed(app)) } }
     }
 
-    /** Each time the app comes to the front: a fresh chance for the update box, and a check if the last was over an hour ago. */
+    /** Each time the app comes to the front: a fresh chance for the update box, and a fresh check every time. */
     fun onAppOpened(ctx: Context) { popupShownFor = null; opens++; background(ctx) }
 }
 
@@ -79,6 +79,7 @@ object UpdateFlow {
  * The update box: when torusapps.com has a newer Torus Retro TV, it comes up by itself with "Update now" and "Later".
  * It shows once each time the app is opened, so Later (or Back) keeps it away until the next time. Games run in
  * their own screen, so it never covers one; it also waits for the screensaver and any other box to close.
+ * Torus Retro TV looks for a new version every time it's opened, and every hour while it's left open.
  */
 @androidx.compose.runtime.Composable
 fun UpdatePopupHost(ready: Boolean) {
@@ -86,11 +87,20 @@ fun UpdatePopupHost(ready: Boolean) {
     val st by SelfUpdate.state.collectAsState()
     val ver = st.version
     val newer = ver != null && (st.phase == SelfUpdate.Phase.IDLE || st.phase == SelfUpdate.Phase.READY)
-    val busy = Confirm.ask != null || Attract.showing
+    val busy = Confirm.ask != null || PickSave.ask != null || Attract.showing
+    // Left open on its home screen: look again every hour while the TV is showing it.
+    val updLife = (androidx.compose.ui.platform.LocalContext.current as? androidx.lifecycle.LifecycleOwner)?.lifecycle
+    androidx.compose.runtime.LaunchedEffect(ready) {
+        if (!(ready)) return@LaunchedEffect
+        while (true) {
+            kotlinx.coroutines.delay(3_600_000L)
+            if (updLife?.currentState?.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) != false) UpdateFlow.background(ctx)
+        }
+    }
     androidx.compose.runtime.LaunchedEffect(newer, ready, busy, ver, UpdateFlow.opens) {
         if (!newer || !ready || busy || UpdateFlow.popupShownFor == ver) return@LaunchedEffect
         kotlinx.coroutines.delay(1500)
-        if (Confirm.ask != null || Attract.showing || SelfUpdate.state.value.version != ver) return@LaunchedEffect
+        if (Confirm.ask != null || PickSave.ask != null || Attract.showing || SelfUpdate.state.value.version != ver) return@LaunchedEffect
         UpdateFlow.popupShownFor = ver
         Confirm.show(Confirm.Ask("Torus Retro TV $ver is ready",
             "A new version is out on torusapps.com. It takes about a minute, and your games, saves and settings stay. Choose Later to be asked next time the app is opened.",

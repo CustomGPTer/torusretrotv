@@ -69,5 +69,7 @@ bool retro_load_game_special(unsigned, const retro_game_info*, size_t) { return 
 void retro_unload_game() {}
 unsigned retro_get_region() { return 0; }
 void* retro_get_memory_data(unsigned id) { return id == RETRO_MEMORY_SAVE_RAM ? sram : id == RETRO_MEMORY_RTC ? rtc : nullptr; }
-size_t retro_get_memory_size(unsigned id) { return id == RETRO_MEMORY_SAVE_RAM ? sizeof sram : id == RETRO_MEMORY_RTC ? sizeof rtc : 0; }
+// FAKE_TRIM=1: like Genesis Plus GX, the whole save memory until the first frame, then only up to the last byte that isn't 0xFF.
+static size_t sramSize() { if (!getenv("FAKE_TRIM") || counter == 0) return sizeof sram; size_t n = sizeof sram; while (n && sram[n - 1] == 0xFF) n--; return n; }
+size_t retro_get_memory_size(unsigned id) { return id == RETRO_MEMORY_SAVE_RAM ? sramSize() : id == RETRO_MEMORY_RTC ? sizeof rtc : 0; }
 }
