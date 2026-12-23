@@ -48,6 +48,7 @@ The game names and box art in these screens are original made-up examples.
 - **Official download:** [torusapps.com/torusretrotv](https://torusapps.com/torusretrotv/), with the app's screens, release notes and privacy X-ray. On the TV, go to **torusapps.com/tv**.
 - **From GitHub:** the APK is attached to each release on the [Releases page](https://github.com/CustomGPTer/torusretrotv/releases).
 - **Needs:** Android TV or Google TV, Android 9 or later, 64-bit or 32-bit ARM.
+- **Update box:** When a new version is out on torusapps.com, a box offers Update now or Later. Update now downloads it, checks it is genuine and installs it; Later asks again the next time the app is opened.
 - **Updates:** Torus Retro TV updates itself from torusapps.com, and the free [Torus Apps](https://torusapps.com/torusapps/) app keeps every Torus app up to date.
 
 ## Use it within the law
