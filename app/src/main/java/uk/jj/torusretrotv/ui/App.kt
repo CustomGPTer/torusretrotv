@@ -64,6 +64,7 @@ fun RetroRoot() {
             if (stage == Stage.MAIN) AttractWatcher()
             ToastHost()
             ConfirmHost()
+            UpdatePopupHost(stage == Stage.MAIN)
         }
     }
 }

@@ -52,7 +52,6 @@ class MainActivity : ComponentActivity() {
             addDataScheme("file")
         })
         Sources.scanAll(this)
-        UpdateFlow.background(this)
         // The TV's address can change (Wi-Fi to Ethernet, a new router): keep the phone code right.
         if (!netWatch) runCatching {
             applicationContext.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
@@ -72,7 +71,7 @@ class MainActivity : ComponentActivity() {
 
     override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean { Attract.touch(); if (Attract.showing) { Attract.dismiss(); return true }; return super.dispatchGenericMotionEvent(ev) }
 
-    override fun onStart() { super.onStart(); visible = true; Sound.setForeground(true); Link.start(this) }
+    override fun onStart() { super.onStart(); visible = true; Sound.setForeground(true); Link.start(this); UpdateFlow.onAppOpened(this) }
 
     override fun onResume() {
         super.onResume()
