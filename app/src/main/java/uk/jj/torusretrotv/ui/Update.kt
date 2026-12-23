@@ -10,6 +10,7 @@ import uk.jj.torusretrotv.core.SelfUpdate
 import uk.jj.torusretrotv.core.Store
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 
 /** "Check for updates": allow once, download, check, install. */
 object UpdateFlow {
@@ -52,6 +53,8 @@ object UpdateFlow {
 
     /** The version the update box has been shown for since the app was last opened (Later lasts until the next open). */
     @Volatile var popupShownFor: String? = null
+    /** Goes up each time the app comes to the front, so the box gets its fresh chance even if nothing else changed. */
+    var opens by androidx.compose.runtime.mutableIntStateOf(0)
     private var lastCheck = 0L
 
     /** Quietly checks (and downloads, once installing is allowed) when Settings › Update automatically is on; the update box then offers it. */
@@ -65,7 +68,7 @@ object UpdateFlow {
     }
 
     /** Each time the app comes to the front: a fresh chance for the update box, and a check if the last was over an hour ago. */
-    fun onAppOpened(ctx: Context) { popupShownFor = null; background(ctx) }
+    fun onAppOpened(ctx: Context) { popupShownFor = null; opens++; background(ctx) }
 }
 
 /**
@@ -80,7 +83,7 @@ fun UpdatePopupHost(ready: Boolean) {
     val ver = st.version
     val newer = ver != null && (st.phase == SelfUpdate.Phase.IDLE || st.phase == SelfUpdate.Phase.READY)
     val busy = Confirm.ask != null || Attract.showing
-    androidx.compose.runtime.LaunchedEffect(newer, ready, busy, ver) {
+    androidx.compose.runtime.LaunchedEffect(newer, ready, busy, ver, UpdateFlow.opens) {
         if (!newer || !ready || busy || UpdateFlow.popupShownFor == ver) return@LaunchedEffect
         kotlinx.coroutines.delay(1500)
         if (Confirm.ask != null || Attract.showing || SelfUpdate.state.value.version != ver) return@LaunchedEffect
