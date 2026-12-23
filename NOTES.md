@@ -1,6 +1,7 @@
-Torus Retro TV 1.0.6: looks for updates every time it is opened, and every hour while it is left open.
+Torus Retro TV 1.0.7: in-game saves that went missing are back.
 
-- Torus Retro TV looks for a new version every time it is opened, instead of at most once an hour.
-- While it is left open on its home screen it looks again every hour, so the update box comes up without having to reopen the app. Games run in their own screen, so the box never covers one.
+- In-game saves now load every time for Mega Drive, Master System, Game Gear and Game Boy Advance games. Versions 1.0.5 and 1.0.6 set many of them aside when the game was next started.
+- Saves that were set aside come back by themselves. If there's a newer save too, the app asks once which one to play.
+- The saves you don't pick are kept, and you can swap to one from the game's page.
 
 Installs over the earlier version and keeps everything.
