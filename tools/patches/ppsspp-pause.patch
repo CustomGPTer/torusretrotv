@@ -1,0 +1,68 @@
+diff --git a/Common/GPU/OpenGL/GLRenderManager.cpp b/Common/GPU/OpenGL/GLRenderManager.cpp
+index 14dd54e..d440557 100644
+--- a/Common/GPU/OpenGL/GLRenderManager.cpp
++++ b/Common/GPU/OpenGL/GLRenderManager.cpp
+@@ -141,12 +141,8 @@ bool GLRenderManager::ThreadFrame(bool waitIfEmpty) {
+ 			std::unique_lock<std::mutex> lock(pushMutex_);
+ 
+ 			if (!waitIfEmpty && renderThreadQueue_.empty()) {
+-				lock.unlock();
+-				// Oh, host wanted out. Let's leave, and also let's notify the host.
+-				// This is unlike Vulkan too which can just block on the thread existing.
+-				std::unique_lock<std::mutex> lock(syncMutex_);
+-				syncCondVar_.notify_one();
+-				syncDone_ = true;
++				// Nothing to draw just now. A sync that's being waited for always has its task in the queue,
++				// so saying it's done here would only make a later one return before its drawing had happened.
+ 				return false;
+ 			}
+ 
+diff --git a/libretro/libretro.cpp b/libretro/libretro.cpp
+index 3b2f103..71d4169 100644
+--- a/libretro/libretro.cpp
++++ b/libretro/libretro.cpp
+@@ -1453,6 +1453,10 @@ namespace Libretro
+ 
+    void EmuThreadStop()
+    {
++      // Closing right after a save: the thread may not have taken up its start yet.
++      while (emuThreadState == EmuThreadState::START_REQUESTED)
++         sleep_ms(1, "libretro-stop-start");
++
+       if (emuThreadState != EmuThreadState::RUNNING)
+          return;
+ 
+@@ -1470,16 +1474,25 @@ namespace Libretro
+ 
+    void EmuThreadPause()
+    {
+-      if (emuThreadState != EmuThreadState::RUNNING)
+-         return;
+-
+-      emuThreadState = EmuThreadState::PAUSE_REQUESTED;
+-
+-      // Is this safe?
+-      ctx->ThreadFrame(true); // Eat 1 frame
++      // A start that hasn't been taken up yet counts as running: wait for it, or whoever asked
++      // would go on to read and write the machine while it's still going.
++      for (;;)
++      {
++         EmuThreadState state = EmuThreadState::RUNNING;
++         if (emuThreadState.compare_exchange_strong(state, EmuThreadState::PAUSE_REQUESTED))
++            break;
++         if (state != EmuThreadState::START_REQUESTED)
++            return;
++         sleep_ms(1, "libretro-pause-start");
++      }
+ 
++      // The thread stops at the end of its frame, and may need any number of things drawn before it
++      // gets there. Eating a single frame and then only waiting leaves each side waiting for the other.
+       while (emuThreadState != EmuThreadState::PAUSED)
+-         sleep_ms(1, "libretro-pause-poll");
++      {
++         if (!ctx->ThreadFrame(false))
++            sleep_ms(1, "libretro-pause-poll");
++      }
+    }
+ 
+ } // namespace Libretro

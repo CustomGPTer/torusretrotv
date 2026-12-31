@@ -81,7 +81,8 @@ fun RetroTheme(theme: AppTheme, light: Boolean, content: @Composable () -> Unit)
     val p = palette(theme)
     val scheme = darkColorScheme(primary = p.accent, onPrimary = p.onAccent, secondary = p.accent2, background = p.bg, onBackground = p.text,
         surface = p.card, onSurface = p.text, surfaceVariant = p.cardHi, onSurfaceVariant = p.muted, outline = p.outline, error = p.danger)
-    CompositionLocalProvider(LocalPalette provides p, LocalLightMotion provides light) {
+    // the pages run from the left, whichever way the TV's own language runs
+    CompositionLocalProvider(LocalPalette provides p, LocalLightMotion provides light, androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
         MaterialTheme(colorScheme = scheme, typography = type(p), content = content)
     }
 }

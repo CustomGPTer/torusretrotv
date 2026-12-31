@@ -30,6 +30,12 @@ get libretro-uae            https://github.com/libretro/libretro-uae            
 get mupen64plus-libretro-nx https://github.com/libretro/mupen64plus-libretro-nx     8623e490a8773fcb6c10f424cebbdb0ac44e88ea
 get ppsspp                  https://github.com/hrydgard/ppsspp                      fa50bb1976065c4f8b1b47af227d367fe9771555
 
+# Our own fixes to an engine: tools/patches/<folder>-<what>.patch, put in once.
+for f in tools/patches/*.patch; do
+  d=$SRC/$(basename "$f" | cut -d- -f1); [ -d "$d" ] || continue
+  git -C "$d" apply --reverse --check "$ROOT/$f" 2>/dev/null || git -C "$d" apply "$ROOT/$f" || { echo "$f doesn't fit"; exit 1; }
+done
+
 # Source file names that engines keep for their error messages carry the build folder: swap it for a
 # neutral one of the same length, so the libraries don't name the machine they were built on.
 scrub() { python3 - "$1" "$SRC" <<'PY'

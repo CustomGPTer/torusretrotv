@@ -308,13 +308,13 @@ object Fmt {
     fun playTime(sec: Long): String = when {
         sec < 60 -> "under a minute"
         sec < 3600 -> "${sec / 60} min"
-        else -> "%d hr %02d min".format(sec / 3600, (sec % 3600) / 60)
+        else -> "%d hr %02d min".format(java.util.Locale.UK, sec / 3600, (sec % 3600) / 60)
     }
     fun bytes(b: Long): String = when {
         b <= 0 -> "0 MB"
         b < 1024 * 1024 -> "${b / 1024} KB"
-        b < 1024L * 1024 * 1024 -> "%.1f MB".format(b / 1048576.0)
-        else -> "%.2f GB".format(b / 1073741824.0)
+        b < 1024L * 1024 * 1024 -> "%.1f MB".format(java.util.Locale.UK, b / 1048576.0)
+        else -> "%.2f GB".format(java.util.Locale.UK, b / 1073741824.0)
     }
     /** Players, capped at what the system can plug in (a handheld's link-cable count isn't players on one TV). */
     fun players(n: Int, ports: Int? = null): String { val m = if (ports != null && ports > 0) minOf(n, ports) else n; return when { m <= 0 -> ""; m == 1 -> "1 player"; else -> "1–$m players" } }
