@@ -1,8 +1,7 @@
-Torus Retro TV 1.0.9: put right for TVs set to languages like Arabic and Hebrew.
+Torus Retro TV 1.0.10: PSP games keep going after you save.
 
-- On a TV set to Arabic, Hebrew or another language that's written from the right, the pages came out back to front. They now stay the right way round.
-- Sizes and playing times are written in the same figures as everything else on those TVs.
+- PSP games could freeze for good when a moment was saved or loaded, or when the pause menu closed. That's fixed.
 
-Everything saved on the TV stays when you update.
+Nothing else has changed, and everything saved on the TV stays when you update.
 
 More: https://torusapps.com/torusretrotv/
