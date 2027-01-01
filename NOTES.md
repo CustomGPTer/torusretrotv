@@ -1,7 +1,8 @@
-Torus Retro TV 1.0.10: PSP games keep going after you save.
+Torus Retro TV 1.0.11: Game Gear saves look right again.
 
-- PSP games could freeze for good when a moment was saved or loaded, or when the pause menu closed. That's fixed.
+- Game Gear games could lose their background when you loaded a saved moment or carried on where you left off. That's fixed, and your existing saves are fine.
+- Continue, and the saved moments on a game's page, could keep showing an old picture until the app was restarted. They now show the newest one.
 
-Nothing else has changed, and everything saved on the TV stays when you update.
+Everything saved on the TV stays when you update.
 
 More: https://torusapps.com/torusretrotv/
