@@ -291,7 +291,7 @@ private fun SlotTile(g: Game, n: Int, at: Long) {
     val shot = remember(g.id, n, at) { Saves.slotShot(g, n).takeIf { it.exists() } }
     Column(Modifier.width(220.dp)) {
         TvSurface({ Actions.play(g, slot = n) }, Modifier.fillMaxWidth().aspectRatio(4f / 3f), shape = RoundedCornerShape(10.dp), color = pal.cardHi, sheen = true) {
-            if (shot != null) AsyncImage(shot, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            if (shot != null) Moment(shot, Modifier.fillMaxSize())
             Tag("Slot $n", Modifier.align(Alignment.TopStart).padding(8.dp), bg = Color.Black.copy(alpha = 0.6f))
         }
         Spacer(Modifier.height(6.dp))

@@ -21,8 +21,8 @@ android {
         // most TVs have neither a folder picker nor an All files access screen, so games on a USB drive couldn't be
         // reached at all. At 29, with requestLegacyExternalStorage, that box opens the whole drive on every version.
         targetSdk = 29
-        versionCode = 14
-        versionName = "1.0.10"
+        versionCode = 15
+        versionName = "1.0.11"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         buildConfigField("String", "SITE_PAGE", "\"https://torusapps.com/torusretrotv/\"")
         externalNativeBuild { cmake { arguments += listOf("-DANDROID_STL=c++_static"); cppFlags += listOf("-std=c++17") } }

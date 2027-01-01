@@ -1,0 +1,16 @@
+diff --git a/core/vdp_ctrl.c b/core/vdp_ctrl.c
+index 3f0e1b7..beaeca9 100644
+--- a/core/vdp_ctrl.c
++++ b/core/vdp_ctrl.c
+@@ -632,8 +632,9 @@ int vdp_context_load(uint8 *state)
+     color_update_m4(0x40, *(uint16 *)&cram[(0x10 | (border & 0x0F)) << 1]);
+   }
+ 
+-  /* If we have a tile cache with any clean tiles */
+-  if (bg_list_index_save != bg_list_index)
++  /* If we have a tile cache with any clean tiles. Mode 4 always starts again: setting its registers above can already have
++     marked every tile, and tiles marked before the list is cut back would never be drawn (Game Gear lost its background) */
++  if ((bg_list_index_save != bg_list_index) && (reg[1] & 0x04))
+   {
+     /* Restore index value */
+     bg_list_index = bg_list_index_save;

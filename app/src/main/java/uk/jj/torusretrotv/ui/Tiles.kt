@@ -68,6 +68,18 @@ fun BlurImage(file: File, modifier: Modifier, alpha: Float = 1f) {
 }
 
 /**
+ * A picture of a saved moment. It keeps its name when it changes (each time a game is left, or a slot is saved over), so the
+ * file's time is what says it's a new one; without it the old picture stayed until the app was restarted.
+ */
+@Composable
+fun Moment(file: File, modifier: Modifier) {
+    val ctx = LocalContext.current; val v by Covers.version.collectAsState()
+    val at = remember(file, v) { file.lastModified() }
+    val ask = remember(file, at) { ImageRequest.Builder(ctx).data(file).memoryCacheKey("${file.path}:$at").build() }
+    AsyncImage(ask, null, modifier, contentScale = ContentScale.Crop)
+}
+
+/**
  * A game's cover: the box art, fitted, over a blurred copy of itself so every shape of box looks
  * right; or the system's own artwork with the title when there's no picture.
  */
@@ -152,7 +164,7 @@ fun ContinueTile(g: Game, lastPlayed: Long, onClick: () -> Unit, modifier: Modif
     Column(modifier.width(262.dp)) {
         TvSurface(onClick, Modifier.fillMaxWidth().aspectRatio(16f / 9f), sheen = true, scale = 1.08f, onLong = onLong, requester = requester,
             onFocus = { focused = it; onFocus?.invoke(it) }, color = pal.cardHi, glowColor = sys?.c1?.copy(alpha = 0.8f), shape = RoundedCornerShape(12.dp)) { f ->
-            if (shot != null) AsyncImage(shot, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            if (shot != null) Moment(shot, Modifier.fillMaxSize())
             else if (sys != null) SystemArt(sys, Modifier.fillMaxSize())
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.8f)))))
             Row(Modifier.align(Alignment.BottomStart).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {

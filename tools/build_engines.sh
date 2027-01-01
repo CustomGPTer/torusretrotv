@@ -32,7 +32,7 @@ get ppsspp                  https://github.com/hrydgard/ppsspp                  
 
 # Our own fixes to an engine: tools/patches/<folder>-<what>.patch, put in once.
 for f in tools/patches/*.patch; do
-  d=$SRC/$(basename "$f" | cut -d- -f1); [ -d "$d" ] || continue
+  d=; for x in "$SRC"/*/; do x=$(basename "$x"); case "$(basename "$f")" in "$x"-*) d=$SRC/$x;; esac; done; [ -n "$d" ] || continue
   git -C "$d" apply --reverse --check "$ROOT/$f" 2>/dev/null || git -C "$d" apply "$ROOT/$f" || { echo "$f doesn't fit"; exit 1; }
 done
 
